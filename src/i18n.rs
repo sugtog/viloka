@@ -11,6 +11,27 @@ pub fn translated(text: &str) -> String {
 fn line(mut s: &str) -> String {
     let mut result = String::new();
     loop {
+        // 数式の断片や正規化式には ":" が含まれ得る。末尾の位置情報で区切る。
+        if let Some(fragment) = s.strip_prefix("LaTeX 部分式 ")
+            && let Some((fragment, tail)) = fragment.rsplit_once(" の位置 ")
+            && let Some((position, reason)) = tail.split_once(": ")
+            && position.parse::<usize>().is_ok()
+        {
+            result.push_str(&format!("LaTeX fragment {fragment}, position {position}: "));
+            s = reason;
+            continue;
+        }
+        if let Some(expression) = s.strip_prefix("正規化後の式 ")
+            && let Some((expression, tail)) = expression.rsplit_once(": 位置 ")
+            && let Some((position, reason)) = tail.split_once(": ")
+            && position.parse::<usize>().is_ok()
+        {
+            result.push_str(&format!(
+                "Normalized expression {expression}: Position {position}: "
+            ));
+            s = reason;
+            continue;
+        }
         // 切断理由は別の診断文。ファイル由来の引数と区別して訳す。
         if let Some(reason) = s.strip_prefix("切断中です  ") {
             result.push_str("Disconnected. ");
@@ -42,6 +63,18 @@ fn line(mut s: &str) -> String {
 }
 
 fn lookup(text: &str) -> Option<String> {
+    if let Some(position) = text.strip_prefix("位置 ")
+        && position.parse::<usize>().is_ok()
+    {
+        return Some(format!("Position {position}"));
+    }
+    // パーサーが要求する単一の区切り文字だけを診断として扱う。
+    if let Some(c) = text.strip_suffix(" が必要です")
+        && c.chars().count() == 1
+        && c.is_ascii()
+    {
+        return Some(format!("Expected {c}"));
+    }
     // GrADS の必須項目だけを対象にし、変数名を含む任意の文には適用しない。
     if let Some(key @ ("DSET" | "UNDEF" | "XDEF" | "YDEF" | "ZDEF" | "TDEF" | "VARS" | "ENDVARS")) =
         text.strip_suffix(" がありません")
@@ -56,6 +89,7 @@ fn lookup(text: &str) -> Option<String> {
         .chain(crate::ssh::MESSAGES)
         .chain(crate::preset::MESSAGES)
         .chain(crate::units::MESSAGES)
+        .chain(crate::calc::QUANTITY_MESSAGES)
         .chain(crate::export::MESSAGES)
     {
         if ja.starts_with("{}") {
@@ -73,7 +107,12 @@ fn lookup(text: &str) -> Option<String> {
             return Some(message);
         }
     }
-    fallback
+    fallback.or_else(|| {
+        if !has_context && let Some(name) = text.strip_suffix(" が見つかりません") {
+            return Some(format!("{name} not found"));
+        }
+        None
+    })
 }
 
 /// 文全体が一致した場合だけ、{} に対応する値を元の順に差し込む。
@@ -532,6 +571,119 @@ const MESSAGES: &[(&str, &str)] = &[
     ("時間座標の単位を解釈できません。{}", "Unrecognized time units {}"),
     ("グレゴリオ暦への改暦以前の基準日・時刻は未対応です。{}", "Reference dates before the Gregorian reform are unsupported. Received {}"),
     ("時間座標を整数秒として表せません。{} {}", "Time coordinate cannot be represented in whole seconds ({} {})"),
+
+    // 数式の構文、座標照合、評価
+    ("微分する式に対象の軸がありません","The expression does not vary along the differentiation axis"),
+    ("積分する式に対象の軸がありません","The expression does not contain the integration axis"),
+    ("設定した期間に共通する時刻がありません","No times in common in the configured period"),
+    ("先に analysis off で数式を解除するか、calc の式内で計算してください","Clear the current calculation with analysis off or include the operation in calc"),
+    ("数式の表示中は重ね描きできません","Overlays are unavailable while showing an expression"),
+    ("= は左辺名の後に一度だけ指定してください", "Use = once, after the result name"),
+    ("= の左に結果名を指定してください", "Enter a result name before ="),
+    ("where の後は a=2, b=.5 のように指定してください", "Use where a=2, b=.5 to specify coefficients"),
+    ("係数名が不正です", "Invalid coefficient name"),
+    ("係数 {} は変数、定数または関数と重複しています", "Coefficient {} conflicts with a variable, constant or function"),
+    ("係数には有限の数値を指定してください", "Coefficients must be finite numbers"),
+    ("係数 {} が重複しています", "Duplicate coefficient {}"),
+    ("有限の数値を指定してください", "Enter a finite number"),
+    ("引用変数を ` で閉じてください", "Close the quoted variable name with `"),
+    ("変数番号は @1 のように指定してください", "Use a variable index such as @1"),
+    ("未対応の文字 {}", "Unsupported character {}"),
+    ("式の項数または深さが上限を超えています", "The expression exceeds the term or depth limit"),
+    ("{} は同名の変数が複数あります。@番号で指定してください", "{} matches multiple variables. Use an @ index."),
+    ("変数 {} が見つかりません", "Variable {} not found"),
+    ("定数 {} が見つかりません", "Constant {} not found"),
+    ("未知の名前です。積は * で区切ってください", "Unknown name. Separate factors with *."),
+    ("{} の積の解釈が複数あります。* で区切ってください", "Ambiguous product {}. Separate factors with *."),
+    ("軸は x, y, t, lev, p, z から指定してください", "Choose an axis from x, y, t, lev, p or z"),
+    ("積分の端点は数値、日時、軸の端点名で指定してください", "Use a number, date/time or axis endpoint name for each integration bound"),
+    ("式の深さが上限を超えています", "The expression exceeds the depth limit"),
+    ("変数番号が範囲外です", "Variable index out of range"),
+    ("数値、変数または ( が必要です", "Expected a number, variable or ("),
+    ("式は {} byte 以内で指定してください", "The expression must be at most {} bytes"),
+    ("括弧の深さが上限を超えています", "The parentheses exceed the depth limit"),
+    ("正規化した式が長すぎます", "The normalized expression is too long"),
+    ("式の後に余分な入力があります", "Unexpected input after the expression"),
+    ("数式は1行で入力してください", "Enter the expression on one line"),
+    ("数式には少なくとも1つの変数が必要です", "The expression must contain at least one variable"),
+    ("未取得の変数があります", "Some variables have not been loaded"),
+    ("数式の変数番号が範囲外です", "An expression variable index is out of range"),
+    ("数式の参照元が一致しません", "The expression's source variables do not match"),
+    ("数式の表示対象がありません", "The expression display field is missing"),
+    ("数式の参照元がありません", "Expression source is missing"),
+    ("変数の読み取りを再開できません", "Cannot resume reading the variable"),
+    ("変数 {} を一意に特定できません", "Cannot uniquely identify variable {}"),
+    ("読込後に変数名の解釈が変わりました。* で積を明示してください", "Variable names were interpreted differently after loading. Separate factors with *."),
+    ("数式または移流の計算は実行されていません", "No expression or advection calculation has been run"),
+    ("指定期間に共通する時刻がありません", "No times are shared in the requested period"),
+    ("数式の参照元がありません。", "Expression source is missing"),
+    ("数式の変数を指定してください。", "Specify variables for the expression"),
+    ("{} の座標と境界の形状が不正です。", "Invalid coordinate or bounds dimensions for {}"),
+    ("{} の時刻または層が重複しています。", "{} has duplicate times or levels"),
+    ("{} と {} のセル面積が異なります。", "{} and {} have different cell areas"),
+    ("{} と {} の系列・予報条件が異なります。", "{} and {} have different series or forecast settings"),
+    ("{} と {} の暦が異なります。", "{} and {} use different calendars"),
+    ("{} と {} の時間集計方法が異なります。", "{} and {} use different time aggregation methods"),
+    ("{} と {} の鉛直軸の単位または方向が異なります。", "{} and {} have different vertical units or directions"),
+    ("{} と {} の鉛直座標の基準が異なります。", "{} and {} use different vertical references"),
+    ("{} の時間区間が他の参照元と異なります。", "{} has different time intervals from the other sources"),
+    ("{} の層境界が他の参照元と異なります。", "{} has different level bounds from the other sources"),
+    ("鉛直軸には気圧または長さの単位が必要です", "The vertical axis must use pressure or length units"),
+    ("積分端点と鉛直軸の単位が異なります", "The integration bounds and vertical axis use different units"),
+    ("水平格子がありません", "The horizontal grid is missing"),
+    ("定数がありません", "Constant is missing"),
+    ("変数がありません", "Variable is missing"),
+    ("dp には気圧軸が必要です", "dp requires a pressure axis"),
+    ("dz には高度軸が必要です", "dz requires a height axis"),
+
+    // LaTeX では入力したコマンド、識別子、端点をそのまま残す。
+    ("数式が長すぎます", "The expression is too long"),
+    ("\\left の後には (, [ または | が必要です", "Expected (, [ or | after \\left"),
+    ("\\right に対応する \\left がありません", "No matching \\left for \\right"),
+    ("\\left に対応する \\right がありません", "No matching \\right for \\left"),
+    ("数式の入れ子が深すぎます", "The expression is nested too deeply"),
+    ("LaTeX コマンドが必要です", "Expected a LaTeX command"),
+    ("途中で終わった LaTeX コマンドです", "Incomplete LaTeX command"),
+    ("'{}' が必要です", "Expected '{}'"),
+    ("'{}' がありません", "Missing '{}'"),
+    ("添字には識別子または数値を指定してください", "Use an identifier or number as the subscript"),
+    ("未対応の LaTeX コマンドです", "Unsupported LaTeX command"),
+    ("数式の引数が必要です", "Expected an expression argument"),
+    ("べきには数値、識別子または {...} を指定してください", "Use a number, identifier or {...} for the exponent"),
+    ("識別子を指定してください", "Enter an identifier"),
+    ("未対応の LaTeX コマンド \\{}", "Unsupported LaTeX command \\{}"),
+    ("未対応の微分・積分座標 {}", "Unsupported differentiation or integration coordinate {}"),
+    ("偏微分には /∂x の形が必要です", "Use /∂x for a partial derivative"),
+    ("偏微分の分母には ∂x が必要です", "Use ∂x in the denominator of a partial derivative"),
+    ("未対応の偏微分座標 {}", "Unsupported partial differentiation coordinate {}"),
+    ("偏微分の対象が必要です", "Specify the expression to differentiate"),
+    ("分数の分子と分母が必要です", "A fraction needs both a numerator and a denominator"),
+    ("偏微分は \\frac{\\partial q}{\\partial x} の形で指定してください", "Use \\frac{\\partial q}{\\partial x} for a partial derivative"),
+    ("積分の端点には有限の数値が必要です", "LaTeX integration bounds must be finite numbers"),
+    ("積分の下端が必要です", "The lower integration bound is required"),
+    ("積分の上端が必要です", "The upper integration bound is required"),
+    ("入れ子の積分には integral を使ってください", "Use integral for nested integrals"),
+    ("積分の対象が必要です", "Specify the expression to integrate"),
+    ("積分の微分記号がありません", "The integral is missing a differential"),
+    ("積分には \\,dp や \\,dz のような微分記号が必要です", "An integral needs a differential such as \\,dp or \\,dz"),
+    ("数式の項が多すぎます", "The expression has too many terms"),
+    ("対数の底には 10 または e を指定してください", "Use 10 or e as the logarithm base"),
+    ("引用識別子が閉じていません", "The quoted identifier is not closed"),
+
+    // データセットの選択と期間
+    ("pattern と patterns は root からの相対パスを指定してください。", "Use paths relative to root for pattern and patterns"),
+    ("{} の指定期間 {} 〜 {} を確認してください。", "Check the requested period for {} ({} to {})."),
+
+    // 移流の入力と風の選択
+    ("風の成分を確認してください。{}", "Check the wind component: {}"),
+    ("風の成分を確認してください", "Check the wind components"),
+    ("地上と上空の風や変数を組み合わせることはできません", "Cannot combine surface and upper-air winds or variables"),
+    ("鉛直移流には2層以上の気圧軸または高度軸が必要です", "Vertical advection requires a pressure or height axis with at least two levels"),
+    ("気圧軸には気圧速度 ω（Pa/s）、高度軸には鉛直速度 w（m/s）が必要です", "A pressure axis requires pressure velocity ω (Pa/s); a height axis requires vertical velocity w (m/s)"),
+    ("先に analysis off で数式を解除してください", "Clear the expression first with analysis off"),
+    ("同名の風が複数あります。@番号で選んでください", "Multiple winds have the same name. Select one by @ index."),
+    ("風の成分を読み込めませんでした", "Could not load the wind components"),
+    ("東西風と南北風の高度が一致しません", "The zonal and meridional winds are at different heights"),
 ];
 
 #[cfg(test)]
@@ -599,6 +751,71 @@ mod tests {
         assert_eq!(
             translated("その時刻はありません。候補　00:00Z、06:00Z"),
             "Time unavailable. Try 00:00Z, 06:00Z"
+        );
+    }
+
+    #[test]
+    fn translates_expression_errors_without_changing_input() {
+        use crate::calc::{Names, Symbol};
+        let mut names = Names {
+            count: 1,
+            ..Default::default()
+        };
+        names.entries.insert("q".into(), Symbol::Field(0));
+        let error = names.parse("q + missing").unwrap_err().to_string();
+        assert_eq!(translated(&error), "Position 5: missing not found");
+
+        let input = r"\int_{1000}^{500} q\,du";
+        let error = names.parse(input).unwrap_err().to_string();
+        let english = translated(&error);
+        assert!(english.contains(&format!("{input:?}")), "{english}");
+        assert!(
+            english.contains(r"An integral needs a differential such as \,dp or \,dz"),
+            "{english}"
+        );
+        assert_eq!(translated(&english), english);
+
+        let error = names
+            .parse(r"\frac{\partial q}{x}")
+            .unwrap_err()
+            .to_string();
+        let english = translated(&error);
+        assert!(
+            english.contains(r"Use \frac{\partial q}{\partial x} for a partial derivative"),
+            "{english}"
+        );
+        let error = names.parse(r"q + \unknown").unwrap_err().to_string();
+        assert!(
+            translated(&error).contains(r"Unsupported LaTeX command \unknown"),
+            "{error}"
+        );
+        let error = names
+            .parse(r"\mathrm{q} + `foo: bar`")
+            .unwrap_err()
+            .to_string();
+        let english = translated(&error);
+        assert!(english.starts_with("Normalized expression "), "{english}");
+        assert!(english.contains("Variable foo: bar not found"), "{english}");
+        assert_eq!(translated(&english), english);
+    }
+
+    #[test]
+    fn translates_coordinate_and_advection_diagnostics() {
+        assert_eq!(
+            translated("気温 と u の鉛直軸の単位または方向が異なります。"),
+            "気温 and u have different vertical units or directions"
+        );
+        assert_eq!(
+            translated("風の成分を確認してください。ω"),
+            "Check the wind component: ω"
+        );
+        assert_eq!(
+            translated("先に analysis off で数式を解除してください"),
+            "Clear the expression first with analysis off"
+        );
+        assert_eq!(
+            translated("加減算する量の単位が一致しません（K と Pa）"),
+            "The units of the quantities being added or subtracted differ (K and Pa)"
         );
     }
 

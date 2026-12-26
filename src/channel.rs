@@ -57,6 +57,7 @@ pub enum Request {
     Shell(u64, String, bool),
     StopShell(u64),
     ListDir(u64, String),
+    WindSources(u64, usize),
     /// ローカルの読み書きで検出した切断。相手側からは送れない。
     #[serde(skip)]
     Disconnected(String),
@@ -91,7 +92,10 @@ pub enum Reply {
     Directory(u64, Result<Directory, String>),
     /// 時間のかかった要求の読み取りが終わり、表示側への送信を始める。
     Transferring(u64),
+    WindSources(u64, Result<Vec<WindFile>, String>),
 }
+
+pub(crate) type WindFile = (String, char, Vec<String>);
 
 pub struct Endpoint<T, R> {
     pub(crate) generation: Arc<AtomicU64>,
@@ -149,7 +153,7 @@ static RECEIVED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 pub(crate) fn bytes_received() -> u64 {
     RECEIVED.load(std::sync::atomic::Ordering::Relaxed)
 }
-const MAGIC: &[u8; 8] = b"VL\x05.4\r\n\0";
+const MAGIC: &[u8; 8] = b"VL\x05.5\r\n\0";
 const SHUFFLED: u32 = 1 << 31;
 const LIMIT: usize = 384 * 1024 * 1024;
 // 格子値は f32 なので、4バイトごとに同じ桁を集めると、隣接点で共通の上位バイトが続く。

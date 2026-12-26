@@ -2,6 +2,10 @@
 # ロゴ更新時のみ、macOS 26 以降の通常のアイコン表示で実行する。
 # https://developer.apple.com/design/human-interface-guidelines/app-icons/
 set -eu
+case "${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}" in
+    [jJ][aA]|[jJ][aA][_.@-]*) icon_error='macOS の標準表示で Viloka のアイコンを取得できませんでした' ;;
+    *) icon_error='Could not obtain the Viloka icon from the standard macOS display' ;;
+esac
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -r "$tmp"' EXIT
@@ -29,7 +33,7 @@ for suffix in '' -alt; do
 PLIST
 
     # 単体実行の vl でも Dock に同じ形を渡せるよう、OS が描画した結果を保存する。
-    swift - "$app" "assets/app-icon-mac$suffix.png" <<'SWIFT'
+    swift - "$app" "assets/app-icon-mac$suffix.png" "$icon_error" <<'SWIFT'
 import AppKit
 let path = URL(fileURLWithPath: CommandLine.arguments[1]).resolvingSymlinksInPath().path
 let icon = NSWorkspace.shared.icon(forFile: path)
@@ -38,7 +42,7 @@ let rep = NSBitmapImageRep(data: icon.tiffRepresentation!)!
 guard rep.pixelsWide == 1024, rep.pixelsHigh == 1024,
       rep.colorAt(x: 0, y: 0)!.alphaComponent == 0,
       rep.colorAt(x: 512, y: 512)?.alphaComponent == 1 else {
-    print("macOS の標準表示で Viloka のアイコンを取得できませんでした")
+    print(CommandLine.arguments[3])
     exit(1)
 }
 let png = rep.representation(using: .png, properties: [:])!

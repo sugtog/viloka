@@ -1,5 +1,5 @@
 //! 表示する変数に適用する解析。入力の格子や変数定義は変更しない。
-mod horizontal;
+pub(crate) mod horizontal;
 pub(crate) mod integral;
 use crate::{
     catalog, commands,
@@ -9,10 +9,10 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
-const RADIUS: f64 = 6_371_000.;
-const GRAVITY: f64 = 9.80665;
+pub(crate) const RADIUS: f64 = 6_371_000.;
+pub(crate) const GRAVITY: f64 = 9.80665;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum Analysis {
     #[default]
     None,
@@ -28,25 +28,34 @@ pub enum Analysis {
     Convergence(usize),
     Divergence(usize),
     Curl(usize),
+    /// 入力番号を確定した式を、保存・再描画・SSH で同じように使う。
+    Formula(std::sync::Arc<crate::calc::Formula>),
 }
 impl Analysis {
-    pub fn derived(self) -> bool {
+    pub fn derived(&self) -> bool {
         !matches!(self, Self::None | Self::Mean(_))
     }
-    pub fn axis(self) -> Option<Axis> {
-        match self {
+    pub(crate) fn formula(&self) -> Option<&std::sync::Arc<crate::calc::Formula>> {
+        if let Self::Formula(f) = self {
+            Some(f)
+        } else {
+            None
+        }
+    }
+    pub fn axis(&self) -> Option<Axis> {
+        match *self {
             Self::Mean(a) | Self::Integral { axis: a, .. } => Some(a),
             _ => None,
         }
     }
-    pub fn partner(self) -> Option<usize> {
-        match self {
+    pub fn partner(&self) -> Option<usize> {
+        match *self {
             Self::Convergence(i) | Self::Divergence(i) | Self::Curl(i) => Some(i),
             _ => None,
         }
     }
-    pub fn integrates(self, axis: Axis) -> bool {
-        matches!(self,Self::Integral{axis:a,..} if a==axis)
+    pub fn integrates(&self, axis: Axis) -> bool {
+        matches!(*self,Self::Integral{axis:a,..} if a==axis)
     }
 }
 
@@ -148,7 +157,13 @@ fn pair_id(fields: &[Meta], name: &str) -> Result<usize> {
     Ok(id)
 }
 
-fn limits(m: &Meta, a: Axis, args: &str, base: usize, current: usize) -> Result<[f64; 2]> {
+pub(crate) fn limits(
+    m: &Meta,
+    a: Axis,
+    args: &str,
+    base: usize,
+    current: usize,
+) -> Result<[f64; 2]> {
     let (x, y) =
         commands::endpoints(a, args)?.context("積分範囲を 開始..終了 で指定してください")?;
     let n = size(m, a);
@@ -341,7 +356,7 @@ pub fn apply(v: &mut View, fields: &[Meta], line: &str, base: usize) -> Result<(
 
 fn vertical_scale(m: &Meta) -> Result<f64> {
     match m.z_unit.to_ascii_lowercase().as_str() {
-        "hpa" => Ok(100.),
+        "hpa" | "mb" | "mbar" => Ok(100.),
         "pa" | "m" | "meter" | "meters" | "metre" | "metres" => Ok(1.),
         "km" | "kilometer" | "kilometers" | "kilometre" | "kilometres" => Ok(1000.),
         _ => bail!("鉛直勾配には気圧または長さの単位が必要です"),
@@ -401,7 +416,7 @@ pub(crate) fn differentiate(
     } else {
         let north = planes.next();
         let mut values = horizontal::horizontal(
-            v.analysis,
+            v.analysis.clone(),
             m,
             &f.values,
             north.as_ref().map(|l| l.values.as_slice()),

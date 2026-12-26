@@ -4,6 +4,8 @@ use crate::{render::labels, tty::RowHint};
 use std::sync::Arc;
 
 mod files;
+mod formula;
+pub(super) use formula::FormulaItem;
 
 #[derive(Default)]
 struct Input {
@@ -148,6 +150,7 @@ pub(super) struct Panel {
     tab: usize,
     coords: Option<Coordinates>,
     files: Option<Box<files::Files>>,
+    formula: Option<Box<formula::Formula>>,
     fields: Vec<(String, Input)>,
     filter: Input,
     flip_color: bool,
@@ -170,6 +173,7 @@ impl Panel {
             tab: 0,
             coords: None,
             files: None,
+            formula: None,
             fields: vec![],
             filter: Input::default(),
             flip_color: false,
@@ -377,6 +381,9 @@ impl Panel {
         matches!(self.id, Menu::Build) && self.filter.text.trim().is_empty()
     }
     pub fn values(&self) -> Vec<String> {
+        if let Some(formula) = &self.formula {
+            return vec![formula.value()];
+        }
         if self.files.is_some() {
             return vec![self.filter.text.clone()];
         }
@@ -384,6 +391,11 @@ impl Panel {
             .iter()
             .map(|(_, f)| f.text.trim().to_owned())
             .collect()
+    }
+    pub(super) fn initial_expression(&self) -> Option<&str> {
+        (self.required && self.id == Menu::Variables)
+            .then(|| self.filter.text.trim().strip_prefix("calc "))?
+            .map(str::trim)
     }
     pub(super) fn refresh_cache(&mut self, page: Panel) {
         if self.id == Menu::Cache && self.browsing() && self.selected == self.initial {
@@ -513,6 +525,9 @@ impl Panel {
         matches.into_iter().map(|(_, row)| row).collect()
     }
     fn len(&self) -> usize {
+        if let Some(formula) = &self.formula {
+            return formula.len();
+        }
         if let Some(files) = &self.files {
             return files.visible.len();
         }
@@ -533,6 +548,14 @@ impl Panel {
             selected: self.selected,
             ..Default::default()
         };
+        if let Some(formula) = &self.formula {
+            formula.present(&mut p);
+            if !self.error.is_empty() {
+                p.note.clone_from(&self.error);
+                p.error = true;
+            }
+            return p;
+        }
         if let Some(files) = &self.files {
             files.present(&mut p, &self.filter, &self.error);
             return p;
@@ -578,6 +601,9 @@ impl Panel {
     }
     // 検索語・ファイル名・保存名は日本語を受け付ける。数値や座標、形式は英数入力。
     pub fn allows_ime(&self) -> bool {
+        if self.formula.is_some() {
+            return true;
+        }
         match self.id {
             Menu::NameView | Menu::AddFile => true,
             Menu::SaveAs(_) => self.selected == 0,
@@ -588,7 +614,9 @@ impl Panel {
     }
 
     pub fn selected(&self) -> Option<Operation> {
-        if let Some(coords) = &self.coords {
+        if self.formula.is_some() {
+            Some(Operation::Apply(self.id))
+        } else if let Some(coords) = &self.coords {
             (self.selected < coords.n).then_some(Operation::Jump(coords.axis, self.selected))
         } else if self.is_form() {
             Some(Operation::Apply(self.id))
@@ -604,6 +632,12 @@ impl Panel {
         }
         if i == usize::MAX - 1 {
             return Some(Operation::Back);
+        }
+        if self.formula.is_some() {
+            if i == usize::MAX {
+                return self.selected();
+            }
+            return self.formula_click(i);
         }
         if let Some(files) = &self.files {
             let row = files.start(self.selected).checked_add(i)?;
@@ -686,6 +720,9 @@ impl Panel {
     pub fn key(&mut self, key: Key) -> Option<Operation> {
         use Key::*;
         self.error.clear();
+        if self.formula.is_some() {
+            return self.formula_key(key);
+        }
         if self.files.is_some() {
             return self.file_key(key);
         }

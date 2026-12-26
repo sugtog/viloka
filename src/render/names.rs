@@ -90,6 +90,15 @@ impl Label {
         use Analysis::*;
         let m = &fields[v.var];
         let operation = match v.analysis {
+            Formula(ref f) => {
+                if let Some(prefix) = m.name.strip_suffix(&f.title) {
+                    self.text.push_str(prefix);
+                    self.variable(&f.title);
+                } else {
+                    self.text.push_str(&m.name);
+                }
+                return;
+            }
             Convergence(i) => return self.pair("Horizontal convergence", m, &fields[i]),
             Divergence(i) => return self.pair("Horizontal divergence", m, &fields[i]),
             Curl(i) => return self.pair("Vertical vorticity", m, &fields[i]),

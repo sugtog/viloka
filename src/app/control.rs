@@ -38,6 +38,8 @@ pub(super) enum Menu {
     Resample,
     ResampleInterval(crate::resample::Method),
     Gradient,
+    Formula,
+    Advection,
     Convergence,
     Divergence,
     Curl,
@@ -114,6 +116,7 @@ pub(super) enum Operation {
     ReverseTime,
     Analyze(&'static str),
     AnalyzeWind(Menu, [usize; 2]),
+    Advect(super::advection::Choice),
     SetResample(Option<crate::resample::Resample>),
     ByRegion,
     AllZ,
@@ -164,6 +167,8 @@ pub(super) enum Effect {
     Lookup(String),
     Switch(Vec<String>),
     Extend(sources::Want),
+    Calculate(Vec<String>, Box<super::formula::Calculation>),
+    FindWind,
     Prepare,
     ConfirmRead(bool),
     Buffer(isize),
@@ -283,7 +288,7 @@ impl Control {
             .is_some_and(|s| s.starts_with("https://") || s.starts_with("http://"))
     }
     pub fn english(&self) -> bool {
-        self.config.language == "en"
+        self.config.english()
     }
     pub(super) fn resolve_land(&self, land: Land) -> Land {
         match land {
@@ -344,6 +349,27 @@ impl Control {
         }
         view.baseline = self.config.baseline;
         view.smooth = self.config.smooth;
+        if !self.chosen
+            && self.shown.is_none()
+            && view.time_limits.is_none()
+            && let Some(Some([start, end])) = self.original.initial_periods.get(view.var)
+        {
+            let times = &self.info.fields[view.var].times;
+            let lo = times.partition_point(|t| t < start);
+            let hi = times.partition_point(|t| t <= end);
+            if lo >= hi {
+                self.fail("設定した期間に共通する時刻がありません".into());
+                return;
+            }
+            if lo != 0 || hi != times.len() {
+                view.time_limits = Some([lo, hi - 1]);
+                view.t = 0;
+                if let Err(e) = Arc::make_mut(&mut self.info).limit(&view) {
+                    self.fail(e.to_string());
+                    return;
+                }
+            }
+        }
         let m = &self.info.fields[view.var];
         if self.chosen && catalog::compatible(self.m(), m) {
             view.t = self.view.t;
@@ -756,6 +782,16 @@ impl Control {
     }
     pub fn menu_prompt(&self, p: &Panel) -> Prompt {
         let mut prompt = self.panel_prompt(p);
+        if p.id == Menu::Formula {
+            self.formula_prompt(p, &mut prompt);
+        }
+        if p.id == Menu::Advection
+            && !prompt.error
+            && let Some(Operation::Advect(choice)) = p.selected()
+            && let Some(note) = choice.height_note(self.m(), self.english())
+        {
+            prompt.note = note;
+        }
         if p.id == Menu::AddFile {
             prompt.filter_hint = tr(self.english(), "パス", "Path");
         }
@@ -918,6 +954,15 @@ impl Control {
                 return Ok(Effect::Idle);
             }
         }
+        if key == Key::Enter
+            && let Some(text) = self
+                .panels
+                .last()
+                .and_then(|p| p.initial_expression())
+                .map(str::to_owned)
+        {
+            return self.formula_command(&text);
+        }
         if let Some(panel) = self.panels.last_mut() {
             if let Some(op) = panel.key(key) {
                 return self.perform(op);
@@ -1048,6 +1093,8 @@ impl Control {
         use Operation::*;
         let mut v = self.view.clone();
         match op {
+            Advect(choice) => return self.apply_advection(choice, true),
+            Open(Menu::Advection) => return self.open_advection(),
             Open(id) => {
                 self.open(id);
                 return Ok(if matches!(id, Menu::Cache | Menu::Settings) {
@@ -1317,6 +1364,7 @@ impl Control {
         let base = self.config.index_base;
         let mut v = self.view.clone();
         match id {
+            Menu::Formula => return self.formula_command(&values[0]),
             Menu::AddFile => return self.source_command("add", &values[0]),
             Menu::Fixed(axes) => return self.section(axes, values),
             Menu::MeanRange(axis) | Menu::IntegralRange(axis) => {

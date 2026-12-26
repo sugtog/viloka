@@ -57,7 +57,7 @@ pub(crate) fn weights(m: &Meta, axis: Axis, [a, b]: [f64; 2]) -> Result<Vec<(usi
     );
     let factor = match axis {
         Z => match m.z_unit.to_ascii_lowercase().as_str() {
-            "hpa" => 100. / GRAVITY,
+            "hpa" | "mb" | "mbar" => 100. / GRAVITY,
             "pa" => 1. / GRAVITY,
             "m" | "meter" | "meters" | "metre" | "metres" => 1.,
             "km" | "kilometer" | "kilometers" | "kilometre" | "kilometres" => 1000.,

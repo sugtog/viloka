@@ -34,6 +34,7 @@ pub struct RowHint {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Prompt {
+    pub formula: bool,
     pub status: String,
     pub line: String,
     /// UTF-8 のバイト位置。表示時に文字幅に応じて端末上の桁へ直す。

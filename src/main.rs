@@ -14,7 +14,7 @@ fn main() -> ExitCode {
     let mut code = 1;
     if let Err(e) = launch(args, &mut code) {
         let mut msg = format!("{e:#}");
-        if !e.is::<service::StartupError>() && Config::load().is_ok_and(|c| c.language == "en") {
+        if !e.is::<service::StartupError>() && Config::messages_in_english() {
             msg = viloka::i18n::translated(&msg)
         }
         eprintln!("vl: {msg}");
@@ -32,7 +32,7 @@ fn launch(args: Vec<String>, code: &mut u8) -> Result<()> {
         println!(
             "vl PATH...\nvl -d [VAR,...] DATASET\nvl -g era5 [VAR,...] [all|final|TIME|START..END]\n\n  vl t.nc\n  vl 'era5_{{u,v,t}}_*.nc'\n  vl -d era5\n  vl -d t era5\n  vl -g era5\n  vl -g era5 q,u,v all\n  vl -g era5 q,u,v 2022-12-31T00:00Z..2023-01-01T00:00Z\n  vl host:/data/t.nc\n  vl host: -d era5\n  vl update [--dry-run]\n  vl setup HOST [--remove] [--dry-run]\n  vl attach HOST\n"
         );
-        if cfg.language == "en" {
+        if cfg.english() {
             println!(
                 "In the figure or at vl>, type a command and press Enter.
   Enter  actions    help  usage     Tab  complete     Ctrl+P / Ctrl+N  history
@@ -50,6 +50,11 @@ fn launch(args: Vec<String>, code: &mut u8) -> Result<()> {
   ts 60 150 -10 10     Area mean time series
   unit C               Show temperature in °C
   math 2 -1            Display 2x − 1 after unit conversion
+  calc                 Build a formula or enter LaTeX
+  calc sqrt(u^2+v^2)   Calculate wind speed
+  advection            Select winds for horizontal, vertical or 3D advection
+  analysis off         Clear the calculation
+  period all           Restore the full record after a data.toml period selection
   filter               Filter time or space by period or wavelength
   filter time lanczos lowpass 10d
   filter off           Restore unfiltered data
@@ -74,6 +79,11 @@ fn launch(args: Vec<String>, code: &mut u8) -> Result<()> {
   ts 60 150 -10 10       領域平均の時系列
   unit C                 気温を °C で表示
   math 2 -1              単位換算後の値を2倍して1を引く
+  calc                   数式の入力・LaTeX の貼り付け
+  calc sqrt(u^2+v^2)     風速を計算
+  advection              水平・鉛直・3次元移流に使う風を選択
+  analysis off           計算を解除
+  period all             data.toml で指定した期間を全収録期間に戻す
   filter                 時間・空間フィルターの一覧
   filter time lanczos lowpass 10d
   filter off             フィルターを解除

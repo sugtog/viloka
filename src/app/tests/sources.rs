@@ -14,7 +14,12 @@ fn cloud_opens_the_inventory_and_defers_the_first_plane() -> Result<()> {
     assert!(p.menu.iter().any(|s| s == "z"));
     assert_eq!(p.menu[0], "t");
     assert!(p.menu.iter().all(|s| !s.contains("(u, v)")));
-    assert!(p.rows.iter().all(|r| r.detail == "contourf"));
+    assert!(
+        p.rows
+            .iter()
+            .all(|r| r.detail == "contourf" || r.key == "calc")
+    );
+    assert_eq!(p.rows.last().unwrap().key, "calc");
     c.key(Down, 1)?;
     assert!(matches!(c.key(Enter,1)?, Effect::Extend(req) if req.names==["q"]));
     let mut s = Session::before_window_args(&args)?;
@@ -54,7 +59,7 @@ fn initial_layer_choice_is_separate_and_can_extend_a_contour() -> Result<()> {
             .map(|name| (name.into(), name.into()))
             .to_vec(),
     };
-    let mut c = Control::new(Arc::new(info), Config::default(), History::default());
+    let mut c = Control::new(Arc::new(info), japanese(), History::default());
     c.open(Menu::InitialLayers);
     let prompt = c.prompt(c.active);
     assert_eq!(
@@ -223,7 +228,7 @@ fn vars_keeps_horizontal_vertical_section_when_only_level_count_differs() -> Res
 #[test]
 fn layers_uses_a_separate_footer_for_keyboard_and_mouse() -> Result<()> {
     let info = fields(&["t"], &[])?;
-    let mut c = Control::new(Arc::new(info), Config::default(), History::default());
+    let mut c = Control::new(Arc::new(info), japanese(), History::default());
     c.open(Menu::Build);
     let p = c.prompt(c.active);
     assert!(p.menu.iter().all(|row| !row.starts_with("描画")));
@@ -276,7 +281,7 @@ fn single_field_offers_new_variables_and_overlay_roles() -> Result<()> {
             .map(|k| (k.into(), k.into()))
             .to_vec(),
     };
-    let mut c = Control::new(Arc::new(info), Config::default(), History::default());
+    let mut c = Control::new(Arc::new(info), japanese(), History::default());
     assert!(c.chosen);
     c.submit_line("vars")?;
     assert!(c.prompt(c.active).menu.iter().any(|s| s == "z"));
@@ -459,16 +464,16 @@ fn aliases_of_one_physical_variable_remain_distinct_candidates() -> Result<()> {
             .map(|(key, field)| (key.into(), field.into()))
             .collect(),
     };
-    let mut c = Control::new(Arc::new(info), Config::default(), History::default());
+    let mut c = Control::new(Arc::new(info), japanese(), History::default());
     let prompt = c.prompt(0);
-    assert_eq!(prompt.menu, ["t  (model1)", "t  (model2)"]);
+    assert_eq!(prompt.menu, ["t  (model1)", "t  (model2)", "数式で描画…"]);
     assert_eq!(
         prompt
             .rows
             .iter()
             .map(|r| r.key.as_str())
             .collect::<Vec<_>>(),
-        ["vars model1", "vars model2"]
+        ["vars model1", "vars model2", "calc"]
     );
     assert!(matches!(
         c.submit_line("vars model2")?,

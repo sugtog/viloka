@@ -28,6 +28,7 @@ impl Navigation {
         c.info = if let Some(info) = self.info.upgrade() {
             info
         } else if self.view.shared.is_empty()
+            && self.view.analysis.formula().is_none()
             && self.view.time_limits.is_none()
             && self.view.resample.is_none()
         {

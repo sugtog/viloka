@@ -27,7 +27,7 @@ impl Opening {
     fn new(client: Client, login: bool, config: Config) -> Result<Self> {
         let start = Instant::now();
         if login {
-            client.tx.send(Request::Language(config.language == "en"))?;
+            client.tx.send(Request::Language(config.english()))?;
         }
         let (tx, keys) = unbounded();
         let terminal = if !login && tty::interactive() {
@@ -111,7 +111,7 @@ impl Opening {
     }
     fn message(&self) -> String {
         tr(
-            self.config.language == "en",
+            self.config.english(),
             "入力ファイルを確認中: Ctrl+C で中止",
             "Reading metadata: Ctrl+C to cancel",
         )

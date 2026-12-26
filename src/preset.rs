@@ -138,7 +138,14 @@ pub(crate) fn input_key(d: &Description) -> Result<u64> {
 }
 
 fn inputs(original: &Description, view: &View) -> Result<(Vec<(String, String)>, u64)> {
-    let ids = view.coordinates();
+    let mut ids = view.coordinates();
+    if let Some(f) = view.analysis.formula() {
+        for &id in &f.ids {
+            if !ids.contains(&id) {
+                ids.push(id)
+            }
+        }
+    }
     ensure!(view.layers().iter().all(|i| ids.contains(i)), "{SERIES}");
     let mut series = vec![];
     let mut meta = vec![];
@@ -154,6 +161,10 @@ fn inputs(original: &Description, view: &View) -> Result<(Vec<(String, String)>,
 pub(crate) fn aligned(original: &Description, view: &View) -> Result<Description> {
     let mut info = original.clone();
     let ids = view.coordinates();
+    if let Some(f) = view.analysis.formula() {
+        ensure!(ids == [view.var], "{SERIES}");
+        f.project(&mut info, view.var)?;
+    }
     if ids.len() > 1
         && ids
             .iter()

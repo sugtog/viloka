@@ -29,6 +29,7 @@ fn control() -> Control {
     }
     let info = Description {
         inventory: Default::default(),
+        initial_periods: vec![],
         revision: 0,
         fields,
         sources: vec![],
@@ -709,6 +710,7 @@ fn plus_opens_layers_but_keeps_numeric_input_and_paste_literal() -> anyhow::Resu
 #[test]
 fn help_distinguishes_examples_and_keys_and_band_limits() -> anyhow::Result<()> {
     let mut c = control();
+    c.config.language = "ja".into();
     c.choose(crate::view::View::default());
     let h = c.menu(Menu::Help).prompt();
     for (term, kind) in [

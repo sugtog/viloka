@@ -31,6 +31,8 @@ impl ThemeMode {
 #[serde(default)]
 pub struct Config {
     pub index_base: usize,
+    /// 未指定なら起動環境に従う。他の設定を保存しても検出時の言語を固定しない。
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub language: String,
     pub theme: ThemeMode,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -57,7 +59,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             index_base: 1,
-            language: "ja".into(),
+            language: String::new(),
             theme: ThemeMode::System,
             alt_icon: false,
             save_theme: ThemeMode::Light,
@@ -112,7 +114,33 @@ fn file() -> Result<PathBuf> {
         .join("config.toml"))
 }
 
+fn locale_english() -> bool {
+    static EN: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        ["LC_ALL", "LC_MESSAGES", "LANG"]
+            .into_iter()
+            .find_map(|key| env::var(key).ok().filter(|v| !v.is_empty()))
+            .is_none_or(|value| {
+                !value
+                    .split(['_', '-', '.', '@'])
+                    .next()
+                    .unwrap_or_default()
+                    .eq_ignore_ascii_case("ja")
+            })
+    });
+    *EN
+}
+
 impl Config {
+    pub fn english(&self) -> bool {
+        if self.language.is_empty() {
+            locale_english()
+        } else {
+            self.language == "en"
+        }
+    }
+    pub fn messages_in_english() -> bool {
+        Self::load().map_or_else(|_| locale_english(), |cfg| cfg.english())
+    }
     pub fn load() -> Result<Self> {
         let path = file()?;
         if !path.try_exists()? {
@@ -127,7 +155,7 @@ impl Config {
     }
     pub fn validate(&self) -> Result<()> {
         ensure!(
-            matches!(self.language.as_str(), "ja" | "en"),
+            matches!(self.language.as_str(), "" | "ja" | "en"),
             "language should be ja or en"
         );
         ensure!(

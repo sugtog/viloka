@@ -9,11 +9,11 @@ use rayon::prelude::*;
 
 /// i を通る二次補間の微分を、隣接点と i の差の線形結合で表す。
 /// こうすると不等間隔でも定数場の微分は厳密に 0 で、中心が欠測なら結果も欠測になる。
-pub(super) struct Difference {
-    pub(super) a: usize,
-    pub(super) b: usize,
-    wa: f64,
-    wb: f64,
+pub(crate) struct Difference {
+    pub(crate) a: usize,
+    pub(crate) b: usize,
+    pub(crate) wa: f64,
+    pub(crate) wb: f64,
 }
 
 impl Difference {
@@ -21,7 +21,7 @@ impl Difference {
         Self::along(degrees.len(), i, cyclic, |j| degrees[j].to_radians())
     }
 
-    pub(super) fn along(n: usize, i: usize, cyclic: bool, x: impl Fn(usize) -> f64) -> Self {
+    pub(crate) fn along(n: usize, i: usize, cyclic: bool, x: impl Fn(usize) -> f64) -> Self {
         if n == 2 {
             // 2点だけの非周期軸は両端で同じ一次差分。
             let a = 1 - i;

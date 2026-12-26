@@ -1,5 +1,6 @@
 //! 気象グリッドの読み取り、作図、対話操作。
 pub mod analysis;
+pub mod calc;
 pub mod coast;
 pub mod ctl;
 pub mod editor;

@@ -235,7 +235,7 @@ fn install(asset: &Asset, version: &Version) -> Result<()> {
 }
 
 pub fn run(dry_run: bool) -> Result<()> {
-    let en = viloka::config::Config::load().is_ok_and(|c| c.language == "en");
+    let en = viloka::config::Config::messages_in_english();
     let current = Version::parse(env!("CARGO_PKG_VERSION"))?;
     let release = latest().context("GitHub の正式版を確認できません")?;
     let version = release.version()?;

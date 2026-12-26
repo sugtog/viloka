@@ -1,9 +1,10 @@
 //! 実際のシェル設定には触れず、導入先と PATH を一時ホームで確認する。
 use std::{
     fs,
+    io::Write,
     os::unix::fs::{MetadataExt, PermissionsExt, symlink},
     path::Path,
-    process::Command,
+    process::{Command, Stdio},
 };
 
 fn isolated(program: &str, home: &Path) -> Command {
@@ -11,6 +12,7 @@ fn isolated(program: &str, home: &Path) -> Command {
     cmd.env_clear()
         .env("HOME", home)
         .env("SHELL", "/bin/bash")
+        .env("LC_ALL", "ja")
         .env("PATH", format!("{}:/usr/bin:/bin", home.display()));
     cmd
 }
@@ -32,6 +34,102 @@ fn install(home: &Path, args: &[&str]) -> anyhow::Result<bool> {
         .args(args)
         .status()?
         .success())
+}
+
+#[test]
+fn messages_follow_the_environment_locale() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = dir.path();
+    executable(
+        &home.join("uname"),
+        "#!/bin/sh\ncase \"$1\" in -s) echo OtherOS ;; -m) echo other ;; esac\n",
+    )?;
+    let get_script = fs::read("tools/get.sh.in")?;
+    for (all, messages, lang, japanese) in [
+        (Some("ja_JP.UTF-8"), Some("en_US"), Some("en"), true),
+        (Some(""), Some("JA-JP"), Some("en"), true),
+        (None, Some(""), Some("ja.UTF-8"), true),
+        (None, None, Some("ja@variant"), true),
+        (Some("C"), Some("ja"), Some("ja"), false),
+        (None, Some("en_US"), Some("ja"), false),
+        (None, None, None, false),
+    ] {
+        let locale = |program: &str| {
+            let mut cmd = isolated(program, home);
+            cmd.env_remove("LC_ALL");
+            for (key, value) in [("LC_ALL", all), ("LC_MESSAGES", messages), ("LANG", lang)] {
+                if let Some(value) = value {
+                    cmd.env(key, value);
+                }
+            }
+            cmd
+        };
+        let help = locale("./install.sh").arg("--help").output()?;
+        assert!(help.status.success());
+        let help = String::from_utf8(help.stdout)?;
+        assert!(help.contains(if japanese {
+            "導入・更新"
+        } else {
+            "Install or update"
+        }));
+        let error = locale("./install.sh").args(["--binary", ""]).output()?;
+        assert!(!error.status.success());
+        assert!(String::from_utf8(error.stderr)?.contains(if japanese {
+            "実行ファイルを指定"
+        } else {
+            "Specify an executable"
+        }));
+
+        let mut child = locale("/bin/sh")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        child.stdin.take().unwrap().write_all(&get_script)?;
+        let error = child.wait_with_output()?;
+        assert!(!error.status.success());
+        assert!(String::from_utf8(error.stderr)?.contains(if japanese {
+            "OtherOS/other 用の配布版"
+        } else {
+            "No binary release for OtherOS/other"
+        }));
+    }
+    Ok(())
+}
+
+#[test]
+fn installation_and_path_messages_use_the_selected_language() -> anyhow::Result<()> {
+    for (language, installed, path, removed) in [
+        (
+            "ja_JP",
+            "に導入しました",
+            "PATH の設定を追加しました",
+            "を削除しました",
+        ),
+        (
+            "en_US",
+            "Installed Viloka",
+            "Added PATH settings",
+            "Removed ",
+        ),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let home = dir.path();
+        let binary = fixture(home)?;
+        for (args, expected) in [
+            (vec!["--binary", &binary], installed),
+            (vec!["--path"], path),
+            (vec!["--uninstall"], removed),
+        ] {
+            let result = isolated("./install.sh", home)
+                .env("LC_ALL", language)
+                .args(args)
+                .output()?;
+            assert!(result.status.success());
+            assert!(String::from_utf8(result.stdout)?.contains(expected));
+        }
+    }
+    Ok(())
 }
 
 #[test]

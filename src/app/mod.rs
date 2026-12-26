@@ -1,5 +1,6 @@
 //! 同じ表示条件を端末とウィンドウで操作する。
 mod actions;
+mod advection;
 mod analysis;
 mod batch;
 mod buffer;
@@ -10,6 +11,8 @@ mod control;
 mod direct;
 mod extra;
 mod filters;
+mod formula;
+mod formula_ui;
 mod grid;
 mod help;
 mod layers;
@@ -151,6 +154,7 @@ struct App {
     writing: Option<save::Writing>,
     task: Option<extra::Task>,
     adding: Option<sources::Want>,
+    calculating: Option<Box<formula::Calculation>>,
     verify: Option<String>,
     history: navigate::Trail,
 }
@@ -249,6 +253,7 @@ impl App {
             writing: None,
             task: None,
             adding: None,
+            calculating: None,
             verify: None,
             history: Default::default(),
         })
@@ -744,6 +749,7 @@ impl App {
     fn failed(&mut self, err: String) {
         self.chain = None;
         self.adding = None;
+        self.calculating = None;
         self.task = None;
         self.held = None;
         self.verify = None;
@@ -871,6 +877,16 @@ impl App {
                 self.start_task(extra::Task::List, Request::Choices(self.id + 1, name))?
             }
             Effect::Extend(want) => self.extend_source(want)?,
+            Effect::Calculate(inputs, after) => {
+                self.calculating = Some(after);
+                self.start_task(extra::Task::Open, Request::Extend(self.id + 1, inputs))?;
+            }
+            Effect::FindWind => {
+                self.dir_id += 1;
+                self.client
+                    .tx
+                    .send(Request::WindSources(self.dir_id, self.c.view.var))?;
+            }
             Effect::Switch(args) => {
                 self.start_task(extra::Task::Open, Request::Open(self.id + 1, args))?
             }
@@ -1241,6 +1257,10 @@ impl App {
                         }
                     }
                 }
+                Reply::WindSources(id, result) if id == self.dir_id => {
+                    self.c.present_wind_sources(result);
+                    self.screen.dirty = true;
+                }
                 Reply::Choices(id, name, vars) if id == self.id => {
                     self.task = None;
                     self.busy = false;
@@ -1260,7 +1280,20 @@ impl App {
                 Reply::Opened(id, info)
                     if id == self.id || self.task == Some(extra::Task::Open) =>
                 {
-                    if let Some(want) = self.adding.take() {
+                    if let Some(task) = self.calculating.take() {
+                        self.task = None;
+                        self.busy = false;
+                        self.progress = None;
+                        self.c.notice.clear();
+                        self.screen.dirty = true;
+                        self.c.original = info;
+                        self.c.attach_available();
+                        self.cache = Cache::default();
+                        match self.c.resume_calculation(*task) {
+                            Ok(effect) => self.apply_effect(effect)?,
+                            Err(error) => self.handle(Err(error))?,
+                        }
+                    } else if let Some(want) = self.adding.take() {
                         self.extended(info, want)?;
                     } else {
                         self.switch_source(info, None)?;

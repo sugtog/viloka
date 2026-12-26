@@ -40,7 +40,10 @@ impl Control {
         }
         let v = &self.view;
         let m = self.m();
-        let n = v.layers().len() + usize::from(v.analysis.partner().is_some());
+        let n = v.analysis.formula().map_or_else(
+            || v.layers().len() + usize::from(v.analysis.partner().is_some()),
+            |f| f.input_planes,
+        );
         // 公開 ERA5 は元の1時間面の枚数で通信量を見積もる。
         let planes_per_bin = if let Some(spec) = v.resample {
             match spec.interval {

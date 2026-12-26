@@ -2,7 +2,7 @@
 use super::{Hint, Inventory, Job, Meta};
 mod reference;
 use crate::config::config_dir;
-use crate::time::Stamp;
+use crate::{commands, view::Axis};
 use anyhow::{Context, Result, ensure};
 pub use reference::open_reference;
 use serde::Deserialize;
@@ -29,7 +29,9 @@ struct Config {
 struct Dataset {
     root: String,
     pattern: String,
-    period: Option<[String; 2]>,
+    period: Option<Period>,
+    #[serde(default)]
+    patterns: BTreeMap<String, String>,
     #[serde(default)]
     variables: BTreeMap<String, String>,
     #[serde(default)]
@@ -40,6 +42,32 @@ struct Dataset {
     units: BTreeMap<String, String>,
     #[serde(default)]
     standard_names: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Period {
+    Bounds([String; 2]),
+    Range(String),
+}
+
+impl Period {
+    fn bounds(&self) -> Result<[String; 2]> {
+        match self {
+            Self::Bounds(bounds) => Ok(bounds.clone()),
+            Self::Range(text) => {
+                let (a, b) =
+                    commands::endpoints(Axis::Time, text)?.unwrap_or((text.trim(), text.trim()));
+                Ok([a.to_owned(), b.to_owned()])
+            }
+        }
+    }
+}
+
+impl Dataset {
+    fn pattern(&self, var: &str) -> &str {
+        self.patterns.get(var).unwrap_or(&self.pattern)
+    }
 }
 
 fn home(s: &str) -> Result<PathBuf> {
@@ -116,12 +144,13 @@ impl Config {
         keys: &[String],
         check: &dyn Fn() -> Result<()>,
     ) -> Result<(Job, Inventory)> {
-        let job = self.resolve(host, name, keys)?;
+        let mut job = self.resolve(host, name, keys)?;
         let d = self.entry(name)?;
         // 複数変数を収めたファイルを開く場合、候補もその読み取りで得る。
         if !keys.is_empty()
             && d.names.is_empty()
             && d.variables.is_empty()
+            && d.patterns.is_empty()
             && !d.pattern.contains("{var}")
         {
             return Ok((
@@ -132,7 +161,8 @@ impl Config {
                 },
             ));
         }
-        let mut names = self.candidates(host, name, check)?;
+        let (mut names, preloaded) = self.candidates_with_source(host, name, check)?;
+        job.preloaded = preloaded;
         for key in keys {
             if !names.contains(key) {
                 names.push(key.clone());
@@ -164,27 +194,51 @@ impl Config {
         name: &str,
         check: &dyn Fn() -> Result<()>,
     ) -> Result<Vec<String>> {
+        Ok(self.candidates_with_source(host, name, check)?.0)
+    }
+
+    fn candidates_with_source(
+        &self,
+        host: &str,
+        name: &str,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<(Vec<String>, Option<super::OpenedFile>)> {
         let d = self.entry(name)?;
         let mut names = d.names.clone();
         names.extend(d.variables.keys().cloned());
+        let mut preloaded = None;
         if names.is_empty() {
             let root = self.root(host, d)?;
             if let Some((prefix, tail)) = d.pattern.split_once("{var}") {
                 names = discover(&root, prefix, tail, check)?;
             } else {
                 let pattern = root.join(&d.pattern);
-                if let Some(item) = super::glob(&pattern.to_string_lossy())?.next() {
-                    names.extend(
-                        crate::open_checked(&item?, check)?
-                            .into_iter()
-                            .map(|s| s.meta.name),
-                    );
+                let pattern = pattern.to_string_lossy();
+                let patterns = if Path::new(pattern.as_ref()).is_file() {
+                    vec![pattern.into_owned()]
+                } else {
+                    super::expand_braces(&pattern)?
+                };
+                for pattern in patterns {
+                    let item = if Path::new(&pattern).is_file() {
+                        Some(Ok(PathBuf::from(&pattern)))
+                    } else {
+                        super::glob(&pattern)?.next()
+                    };
+                    if let Some(item) = item {
+                        let path = item?;
+                        let fields = crate::open_checked(&path, check)?;
+                        names.extend(fields.iter().map(|s| s.meta.name.clone()));
+                        preloaded = Some((path, fields));
+                        break;
+                    }
                 }
             }
         }
+        names.extend(d.patterns.keys().cloned());
         names.sort();
         names.dedup();
-        Ok(names)
+        Ok((names, preloaded))
     }
 
     fn entry(&self, name: &str) -> Result<&Dataset> {
@@ -215,8 +269,10 @@ impl Config {
             root.display()
         );
         ensure!(
-            !d.pattern.is_empty() && Path::new(&d.pattern).is_relative(),
-            "pattern は root からの相対パスを指定してください。"
+            std::iter::once(&d.pattern)
+                .chain(d.patterns.values())
+                .all(|p| !p.is_empty() && Path::new(p).is_relative()),
+            "pattern と patterns は root からの相対パスを指定してください。"
         );
         Ok(root)
     }
@@ -238,13 +294,14 @@ impl Config {
                     "変数 {name} には異なる補足属性が指定されています。"
                 );
             }
-            let pattern = root.join(d.pattern.replace("{var}", v));
+            let pattern = root.join(d.pattern(v).replace("{var}", v));
             patterns.push((pattern.to_string_lossy().into_owned(), Some(name.clone())));
         }
         Ok(Job {
             patterns,
-            period: d.period.clone(),
+            period: d.period.as_ref().map(Period::bounds).transpose()?,
             hints,
+            preloaded: None,
         })
     }
 }
@@ -372,35 +429,30 @@ pub(super) fn period(meta: &Meta, bounds: Option<&[String; 2]>) -> Result<Range<
     let Some([start, end]) = bounds else {
         return Ok(0..meta.nt());
     };
-    ensure!(
-        !meta.times.is_empty(),
-        "{} には期間を指定できる時刻軸がありません。",
-        meta.name
-    );
-    let from = Stamp::parse(start, meta.calendar)?;
-    let mut until = Stamp::parse(end, meta.calendar)?;
-    let date = end.trim().trim_end_matches(['Z', 'z']);
-    if (date.len() == 8 && date.bytes().all(|c| c.is_ascii_digit()))
+    let (start, end) = (start.trim(), end.trim());
+    // 地形などの静的場は、同じ登録内の時変量と組み合わせても全期間で共用する。
+    if meta.times.is_empty() || start.is_empty() && end.is_empty() {
+        return Ok(0..meta.nt());
+    }
+    // 日付だけの終端はその日の末尾まで含める。Z 付きの日付も同じ扱いにする。
+    let date = end.trim_end_matches(['Z', 'z']);
+    let end = if (date.len() == 8 && date.bytes().all(|c| c.is_ascii_digit()))
         || (date
             .chars()
             .all(|c| c.is_ascii_digit() || matches!(c, '-' | '/'))
             && date.matches(['-', '/']).count() == 2)
     {
-        until.hour = 23;
-        until.minute = 59;
-        until.second = 59;
-    }
-    let times = &meta.times;
-    let i = times.partition_point(|&t| t < from);
-    let j = times.partition_point(|&t| t <= until);
-    ensure!(
-        i < j,
-        "{} の指定期間 {start} 〜 {end} に対応するデータがありません。収録期間 {} 〜 {}",
-        meta.name,
-        times[0],
-        times[times.len() - 1]
-    );
-    Ok(i..j)
+        date
+    } else {
+        end
+    };
+    let [first, last] = commands::time_range(meta, start, end, 0, 0).with_context(|| {
+        format!(
+            "{} の指定期間 {start} 〜 {end} を確認してください。",
+            meta.name
+        )
+    })?;
+    Ok(first..last + 1)
 }
 
 #[cfg(test)]
@@ -408,6 +460,7 @@ mod tests {
     use super::*;
     use crate::catalog::load;
     use crate::model::{Plane, Reader, Source};
+    use crate::time::Stamp;
     use tempfile::tempdir;
 
     struct NeverRead;
@@ -553,6 +606,163 @@ mod tests {
         );
         assert!(period(meta, Some(&["2022-01-10".into(), "2022-01-20".into()])).is_err());
         assert!(period(meta, Some(&["2022-01-02".into(), "2021-12-31".into()])).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn registered_periods_use_the_dataset_calendar_and_time_syntax() -> Result<()> {
+        use crate::time::Calendar::Day360;
+
+        let dates = [
+            "1999-12-30 18:00Z",
+            "2000-01-01 00:00Z",
+            "2000-01-01 12:00Z",
+            "2000-01-30 23:59:59Z",
+            "2000-02-01",
+            "2000-02-30 18:00Z",
+            "2000-03-01",
+            "2001-01-01",
+        ];
+        let meta = Meta {
+            name: "t".into(),
+            calendar: Day360,
+            times: dates
+                .iter()
+                .map(|s| Stamp::parse(s, Day360))
+                .collect::<Result<Vec<_>>>()?
+                .into(),
+            ..Meta::default()
+        };
+        for (setting, expected) in [
+            (r#"["2000", "2000"]"#, 1..7),
+            (r#"["2000-01", "2000-02"]"#, 1..6),
+            (r#"["2000-01-01", "2000-01-01Z"]"#, 1..3),
+            (r#"["", "2000-01"]"#, 0..4),
+            (r#"["2000-02", ""]"#, 4..8),
+            (r#"["", ""]"#, 0..8),
+            (r#""2000-01..2000-02""#, 1..6),
+            (r#""2000-01-01 12:00Z..2000-02-30 18:00Z""#, 2..6),
+            (r#""..2000-01""#, 0..4),
+            (r#""2000-02..""#, 4..8),
+            (r#""2000-01""#, 1..4),
+            (r#""2000-01-01T12:00Z:2000-02-30T18:00Z""#, 2..6),
+        ] {
+            let cfg: Config = toml::from_str(&format!(
+                "[datasets.test]\nroot='/data'\npattern='*.nc'\nperiod={setting}"
+            ))?;
+            let job = cfg.resolve("host", "test", &["t".into()])?;
+            assert_eq!(period(&meta, job.period.as_ref())?, expected, "{setting}");
+        }
+        assert!(period(&meta, Some(&["2000-02-31".into(), "".into()])).is_err());
+        assert!(period(&meta, Some(&["2001".into(), "2000".into()])).is_err());
+        let static_meta = Meta::default();
+        assert_eq!(period(&static_meta, Some(&["".into(), "".into()]))?, 0..1);
+        assert_eq!(
+            period(&static_meta, Some(&["2000".into(), "".into()]))?,
+            0..1
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn variable_patterns_share_file_reads_and_preserve_selection_order() -> Result<()> {
+        let d = tempdir()?;
+        fs::create_dir(d.path().join("wind"))?;
+        fs::create_dir(d.path().join("humidity"))?;
+        fs::write(d.path().join("wind/wind_01.nc"), [])?;
+        fs::write(d.path().join("humidity/q_01.nc"), [])?;
+        let cfg: Config = toml::from_str(&format!(
+            r#"[datasets.test]
+            root="{}"
+            pattern="wind/wind_*.nc"
+            names=["u", "v"]
+            variables.u="eastward"
+            variables.v="northward"
+            patterns.q="humidity/{{var}}_*.nc"
+            "#,
+            d.path().display()
+        ))?;
+        assert_eq!(cfg.candidates("host", "test", &|| Ok(()))?, ["q", "u", "v"]);
+        let (job, inventory) = cfg.selection(
+            "host",
+            "test",
+            &["v".into(), "q".into(), "u".into()],
+            &|| Ok(()),
+        )?;
+        assert_eq!(
+            inventory,
+            Inventory::Dataset {
+                name: "test".into(),
+                vars: vec![
+                    ("q".into(), "q".into()),
+                    ("u".into(), "eastward".into()),
+                    ("v".into(), "northward".into()),
+                ],
+            }
+        );
+        let mut reads = Vec::new();
+        let catalog = load(job, |path| {
+            reads.push(path.to_owned());
+            let names = if path.ends_with("wind/wind_01.nc") {
+                vec!["eastward", "northward"]
+            } else {
+                vec!["q"]
+            };
+            Ok(names
+                .into_iter()
+                .map(|name| Source {
+                    meta: Meta {
+                        name: name.into(),
+                        ..Meta::default()
+                    },
+                    paths: vec![path.into()],
+                    reader: Box::new(NeverRead),
+                })
+                .collect())
+        })?;
+        assert_eq!(reads.len(), 2);
+        assert_eq!(
+            catalog
+                .fields
+                .iter()
+                .map(|s| s.meta.name.as_str())
+                .collect::<Vec<_>>(),
+            ["northward", "q", "eastward"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn pattern_keys_augment_discovered_names_and_require_relative_paths() -> Result<()> {
+        let d = tempdir()?;
+        fs::copy("tests/data/temp_day.nc", d.path().join("wind.nc"))?;
+        let config = |pattern: &str| -> Result<Config> {
+            Ok(toml::from_str(&format!(
+                "[datasets.test]\nroot='{}'\npattern='wind.nc'\npatterns.q='{pattern}'",
+                d.path().display()
+            ))?)
+        };
+        let cfg = config("humidity/*.nc")?;
+        assert_eq!(cfg.candidates("host", "test", &|| Ok(()))?, ["q", "t"]);
+        let (job, _) = cfg.selection("host", "test", &["t".into()], &|| Ok(()))?;
+        let catalog = load(job, |_| {
+            panic!("候補検出で開いたファイルを再度読んでいます")
+        })?;
+        assert_eq!(catalog.fields[0].meta.name, "t");
+        let alternatives: Config = toml::from_str(&format!(
+            "[datasets.test]\nroot='{}'\npattern='{{wind,other}}.nc'\npatterns.q='humidity/*.nc'",
+            d.path().display()
+        ))?;
+        assert_eq!(
+            alternatives.candidates("host", "test", &|| Ok(()))?,
+            ["q", "t"]
+        );
+        assert!(
+            config("/other/*.nc")?
+                .resolve("host", "test", &["q".into()])
+                .is_err()
+        );
+        assert!(config("")?.resolve("host", "test", &["q".into()]).is_err());
         Ok(())
     }
 

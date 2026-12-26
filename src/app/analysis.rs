@@ -31,6 +31,8 @@ impl Control {
                 m.z_unit.to_ascii_lowercase().as_str(),
                 "hpa"
                     | "pa"
+                    | "mb"
+                    | "mbar"
                     | "m"
                     | "meter"
                     | "meters"
@@ -292,12 +294,22 @@ impl Control {
     }
 
     pub(super) fn analyze_wind(&mut self, id: Menu, [u, north]: [usize; 2]) -> Result<Effect> {
+        ensure!(
+            self.view.analysis.formula().is_none(),
+            "先に analysis off で数式を解除してください"
+        );
         let mut v = self.view.clone();
         analysis::apply_pair(&mut v, &self.info.fields, wind_verb(id), u, north)?;
         self.commit_analysis(v)
     }
 
     pub(super) fn analysis_command(&mut self, line: &str) -> Result<Effect> {
+        if self.view.analysis.formula().is_some() {
+            if line == "analysis off" {
+                return self.clear_formula();
+            }
+            anyhow::bail!("先に analysis off で数式を解除するか、calc の式内で計算してください")
+        }
         let mut v = self.view.clone();
         analysis::apply(&mut v, &self.info.fields, line, self.config.index_base)?;
         self.commit_analysis(v)

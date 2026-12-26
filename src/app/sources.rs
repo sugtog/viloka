@@ -56,7 +56,7 @@ impl Want {
 }
 
 impl Control {
-    fn inventory(&self) -> &[(String, String)] {
+    pub(super) fn inventory(&self) -> &[(String, String)] {
         match &self.original.inventory {
             Inventory::Files => &[],
             Inventory::Dataset { vars, .. } => vars,
@@ -168,10 +168,16 @@ impl Control {
                 panel.add("", label, "contourf", Want::op(Role::Plot, vec![key]));
             }
         }
+        panel.add(
+            "",
+            tr(self.english(), "数式で描画…", "Plot an expression…"),
+            "",
+            Operation::Open(Menu::Formula),
+        );
         panel.hint = tr(
             self.english(),
-            "最初に塗り分ける物理量を1つ選択",
-            "Choose one variable to fill first",
+            "変数を選択、または calc で数式を入力",
+            "Choose a variable or type calc to enter an expression",
         );
         panel.layer_hints(self).required()
     }
@@ -307,7 +313,7 @@ impl Control {
     }
 
     /// 未読の風は登録名と実名から候補を作る。実際の単位・座標・風向は読込後に照合する。
-    fn wind_hint(&self, key: &str) -> (Kind, Option<u16>) {
+    pub(super) fn wind_hint(&self, key: &str) -> (Kind, Option<u16>) {
         let name = self.actual(key);
         let kind = if let Some(m) = self.original.fields.iter().find(|m| m.name == name) {
             classify(m)
@@ -572,6 +578,23 @@ impl Control {
     }
 
     fn present_file(&mut self, first: usize) -> Result<Effect> {
+        // 解析から開いたファイルは式や風の候補に加える。勝手に重ね描きしない。
+        if self.panels.pop_if(|p| p.id == Menu::AddFile).is_some() {
+            match self.panels.last().map(|p| p.id) {
+                Some(Menu::Formula) => {
+                    let previous = self.panels.pop().unwrap();
+                    let mut next = self.formula_menu();
+                    next.restore_formula(previous, first);
+                    self.panels.push(next);
+                    return Ok(Effect::Idle);
+                }
+                Some(Menu::Advection) => {
+                    self.panels.pop();
+                    return self.open_advection();
+                }
+                _ => {}
+            }
+        }
         let editing = self.panels.iter().any(|p| p.id == Menu::Build);
         self.panels.clear();
         if !self.chosen || self.view.series {
@@ -665,6 +688,7 @@ impl Control {
             return;
         }
         if self.view.shared.is_empty()
+            && self.view.analysis.formula().is_none()
             && self.view.time_limits.is_none()
             && self.view.resample.is_none()
         {

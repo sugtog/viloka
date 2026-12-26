@@ -460,6 +460,14 @@ fn palette_defaults(meta: &Meta, anomaly_mode: bool, custom: bool) -> PaletteDef
 
 // 微分した量の符号と単位は元変数とは異なる。例えば降水強度の勾配は発散色で示す。
 fn plot_defaults(meta: &Meta, view: &View, primary: bool) -> PaletteDefaults {
+    if primary && view.analysis.formula().is_some_and(|f| f.signed()) {
+        return PaletteDefaults {
+            rain: false,
+            cyclic: false,
+            signed: true,
+            name: "cmocean.balance",
+        };
+    }
     if primary
         && matches!(
             view.analysis,

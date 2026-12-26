@@ -8,7 +8,6 @@ cargo test --offline --lib grib:: -- --include-ignored
 
 本体はこの Python 環境や生成物に依存しない。
 """
-import argparse
 import warnings
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -18,6 +17,7 @@ import netCDF4 as nc
 import numpy as np
 
 from fixtures import FILL, LON, P, field, grid
+from messages import ArgumentParser, translate
 
 OUT = Path(".qa/grib")
 LAT = np.arange(-90, 91, 30)
@@ -161,8 +161,18 @@ def performance():
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--perf", action="store_true")
+    description = translate(__doc__, """Generate matching GRIB1/2, ctl and netCDF grids and GRIB-specific cases.
+
+python tools/grib_samples.py
+cargo test --offline --lib grib:: -- --include-ignored
+
+For performance data, run tools/fixtures.py --perf first, then add --perf.
+The 1000 hPa field has 720 × 361 grid points and 124 times.
+The application does not depend on this Python environment or its output.
+""")
+    parser = ArgumentParser(description)
+    parser.add_argument("--perf", action="store_true",
+                        help=translate("性能試験用データも生成", "also generate performance data"))
     args = parser.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
     t, z, j, i = np.indices((4, 3, 7, 12))
@@ -171,6 +181,8 @@ if __name__ == "__main__":
     a[3, 2, 3, 3] = 380
     common(a)
     cases(a[0, 0])
-    print(f"{OUT}: {a.size} values per format, {(a == FILL).sum()} missing.")
+    missing = (a == FILL).sum()
+    print(translate(f"{OUT}: 各形式 {a.size} 値、欠測 {missing}。",
+                    f"{OUT}: {a.size} values per format, {missing} missing."))
     if args.perf:
         performance()

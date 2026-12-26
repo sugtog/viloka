@@ -108,6 +108,7 @@ fn sample() -> (Description, Description, Frame) {
     q.levels = vec![925., 850.];
     let original = Description {
         inventory: Default::default(),
+        initial_periods: vec![],
         revision: 42,
         fields: vec![t, q],
         sources: vec!["t.nc".into(), "q.nc".into()],

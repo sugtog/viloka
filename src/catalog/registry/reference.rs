@@ -53,18 +53,27 @@ impl Config {
                 let Ok(root) = self.root(host, d) else {
                     continue;
                 };
-                let aliases = d
+                let mut aliases: Vec<_> = d
                     .variables
                     .iter()
                     .filter_map(|(alias, internal)| (internal == &s.meta.name).then_some(alias))
-                    .chain(std::iter::once(&s.meta.name));
+                    .collect();
+                // 対応する登録名がない変数だけ、実変数名で既定のパターンを使う。
+                if aliases.is_empty()
+                    && d.variables
+                        .get(&s.meta.name)
+                        .is_none_or(|internal| internal == &s.meta.name)
+                {
+                    aliases.push(&s.meta.name);
+                }
                 for var in aliases {
-                    if d.pattern.contains("{var}")
+                    let pattern = d.pattern(var);
+                    if pattern.contains("{var}")
                         && (var == ".." || var.contains(['/', '*', '?', '[', ']', '{', '}']))
                     {
                         continue;
                     }
-                    let pattern = root.join(d.pattern.replace("{var}", var));
+                    let pattern = root.join(pattern.replace("{var}", var));
                     let matches = expand_braces(&pattern.to_string_lossy())?
                         .into_iter()
                         .map(|s| Pattern::new(&s))
@@ -169,6 +178,99 @@ mod tests {
             reader: Box::new(Values(t.year)),
             paths: vec![path.to_owned()],
         }])
+    }
+
+    fn wind_and_humidity(path: &Path) -> Result<Vec<Source>> {
+        let stem = path.file_stem().unwrap().to_str().unwrap();
+        let (product, date) = stem.split_once('_').unwrap();
+        let time = Stamp::parse(date, Calendar::Gregorian)?;
+        let names: &[&str] = if product == "wind" {
+            &["eastward", "northward"]
+        } else {
+            &["q"]
+        };
+        Ok(names
+            .iter()
+            .map(|name| Source {
+                meta: Meta {
+                    name: (*name).into(),
+                    times: vec![time].into(),
+                    ..Meta::default()
+                },
+                reader: Box::new(Values(time.year)),
+                paths: vec![path.to_owned()],
+            })
+            .collect())
+    }
+
+    #[test]
+    fn references_follow_variable_patterns_and_read_shared_files_once() -> Result<()> {
+        let root = tempdir()?;
+        std::fs::create_dir(root.path().join("wind"))?;
+        std::fs::create_dir(root.path().join("humidity"))?;
+        for year in [2000, 2001] {
+            for (dir, product) in [("wind", "wind"), ("humidity", "q")] {
+                std::fs::write(
+                    root.path().join(format!("{dir}/{product}_{year}0101.nc")),
+                    [],
+                )?;
+            }
+        }
+        let args = ["wind/wind_20000101.nc", "humidity/q_20000101.nc"]
+            .map(|p| root.path().join(p).display().to_string());
+        let direct = load(crate::catalog::Job::direct(&args), wind_and_humidity)?;
+        let cfg: Config = toml::from_str(&format!(
+            r#"[datasets.test]
+            root="{}"
+            pattern="wind/wind_*.nc"
+            patterns.q="humidity/{{var}}_*.nc"
+            variables.u="eastward"
+            variables.v="northward"
+            climate=true
+            period="2050..2051"
+            "#,
+            root.path().display()
+        ))?;
+        let mut reads = BTreeMap::<_, usize>::new();
+        let mut full = cfg
+            .references("host", direct, |path| {
+                *reads.entry(path.to_owned()).or_default() += 1;
+                wind_and_humidity(path)
+            })?
+            .unwrap();
+        assert_eq!(reads.len(), 4);
+        assert!(reads.values().all(|&n| n == 1));
+        assert_eq!(full.periods, [0..2, 0..2, 0..2]);
+        for field in &mut full.fields {
+            assert_eq!(field.meta.times[1].year, 2001);
+            assert_eq!(field.read(1, 0)?[0], 2001.);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_variable_override_cannot_link_to_the_default_product() -> Result<()> {
+        let root = tempdir()?;
+        let path = root.path().join("wind_20000101.nc");
+        std::fs::write(&path, [])?;
+        let direct = load(
+            crate::catalog::Job::direct(&[path.display().to_string()]),
+            wind_and_humidity,
+        )?;
+        let cfg: Config = toml::from_str(&format!(
+            r#"[datasets.test]
+            root="{}"
+            pattern="wind_*.nc"
+            variables.u="eastward"
+            variables.v="northward"
+            patterns.u="other/*.nc"
+            patterns.v="other/*.nc"
+            climate=true
+            "#,
+            root.path().display()
+        ))?;
+        assert!(cfg.references("host", direct, wind_and_humidity)?.is_none());
+        Ok(())
     }
 
     #[test]

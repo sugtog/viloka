@@ -7,7 +7,6 @@ python tools/fixtures.py --hires         # 加えて 1440×721×3×8 の気温
 出力先は .qa/fixtures/。実際の ERA5 や IMERG は使わない。各例の期待値は
 関数の冒頭に記す。時刻と層の添字は時刻昇順・下層から上層へ0始まりとする。
 """
-import argparse
 import warnings
 from datetime import datetime
 from pathlib import Path
@@ -15,6 +14,8 @@ from zlib import crc32
 
 import netCDF4 as nc
 import numpy as np
+
+from messages import ArgumentParser, translate
 
 FILL = np.float32(-9999)
 LON = np.arange(0, 360, 30)
@@ -288,24 +289,38 @@ def perf(root, hires=False):
             assert np.all(np.sum(a == FILL, axis=(1, 2)) == 63)
             crc = crc32(a, crc)
         assert crc == checksum
-        print(f"{path} {v.shape}, {path.stat().st_size:,} bytes, decoded CRC32 {crc:08x}")
+        size = path.stat().st_size
+        print(f"{path} {v.shape}, {size:,} " +
+              translate("バイト, 復号後の CRC32", "bytes, decoded CRC32") + f" {crc:08x}")
 
 
 def main():
     # netCDF4 1.7.4 が配列書込時に内部で行う shape 代入の NumPy 2.5 警告に限る。
     warnings.filterwarnings("ignore", "Setting the shape on a NumPy array has been deprecated",
                             DeprecationWarning)
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--out", type=Path, default=Path(".qa/fixtures"))
-    parser.add_argument("--perf", action="store_true")
-    parser.add_argument("--hires", action="store_true")
+    description = translate(__doc__, """Generate synthetic netCDF files for Rust validation.
+
+python tools/fixtures.py                 # small samples only
+python tools/fixtures.py --perf          # also 720×361×37×124 temperature
+python tools/fixtures.py --hires         # also 1440×721×3×8 temperature
+
+Output goes to .qa/fixtures/. No observed ERA5 or IMERG data are used.
+Each function describes its expected values. Time and level indices start at 0.
+""")
+    parser = ArgumentParser(description)
+    parser.add_argument("--out", type=Path, default=Path(".qa/fixtures"),
+                        help=translate("出力先", "output directory"))
+    parser.add_argument("--perf", action="store_true",
+                        help=translate("性能試験用データも生成", "also generate performance data"))
+    parser.add_argument("--hires", action="store_true",
+                        help=translate("高解像度データも生成", "also generate high-resolution data"))
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     weather(args.out)
     edge_cases(args.out)
     climate(args.out)
     means(args.out)
-    print(f"{args.out} 小標本を検証済み", flush=True)
+    print(f"{args.out} " + translate("小標本を検証済み", "small samples verified"), flush=True)
     if args.perf:
         perf(args.out)
     if args.hires:

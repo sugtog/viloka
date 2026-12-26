@@ -83,6 +83,9 @@ impl Control {
 
     pub fn menu(&self, id: Menu) -> Panel {
         use Operation::*;
+        if id == Menu::Formula {
+            return self.formula_menu();
+        }
         let en = self.english();
         let s = |a: &str, b: &str| tr(en, a, b);
         let theme_label = |mode| match mode {
@@ -102,6 +105,8 @@ impl Control {
             Menu::Root => self.actions(),
             Menu::ConfirmRead(n) => self.read_dialog(n),
             Menu::Group(group) => self.group(group),
+            Menu::Formula => unreachable!(),
+            Menu::Advection => self.advection_menu(),
             Menu::Vectors => self.vectors_menu(),
             Menu::Contours => self.contours_menu(),
             Menu::Grid => self.grid_menu(),
@@ -201,6 +206,14 @@ impl Control {
                     page.add(&loaded, label, kind, Choose(Box::new(v)))
                 }
                 self.more_variables(&mut page, sources::Role::Plot);
+                if !self.chosen {
+                    page.add(
+                        "",
+                        s("数式で描画…", "Plot an expression…"),
+                        "",
+                        Open(Menu::Formula),
+                    );
+                }
                 self.offer_file(&mut page);
                 if self
                     .original
@@ -855,6 +868,7 @@ impl Control {
             }
             Group::Analysis => {
                 let calc = s("計算", "Calculations");
+                add(&calc, "数式", "Formula", Open(Menu::Formula));
                 let climate = s("気候値と偏差", "Climatology & anomaly");
                 if self.has_analysis_axis(Menu::Mean) {
                     add(&calc, "平均", "Mean", Open(Menu::Mean));
@@ -874,6 +888,7 @@ impl Control {
                     add(&calc, "勾配", "Gradient", Open(Menu::Gradient));
                 }
                 add(&calc, "収束", "Convergence", Open(Menu::Convergence));
+                add(&calc, "移流", "Advection", Open(Menu::Advection));
                 add(&calc, "回転", "Curl", Open(Menu::Curl));
                 if v.analysis != crate::analysis::Analysis::None {
                     add(

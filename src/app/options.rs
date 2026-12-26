@@ -84,6 +84,9 @@ impl Control {
 
     pub fn full_info(&self) -> Result<Arc<Description>> {
         let mut info = self.original.clone();
+        if let Some(f) = self.view.analysis.formula() {
+            f.project(Arc::make_mut(&mut info), self.view.var)?;
+        }
         if !self.view.shared.is_empty() {
             let fields =
                 catalog::display_fields(&info.fields, &self.view.shared, &self.view.shared)?;

@@ -1,0 +1,545 @@
+//! 数式は入力時に変数へ束縛し、描画時に必要な面だけを計算する。
+use crate::{model::Meta, view::Axis};
+use anyhow::Result;
+use std::collections::BTreeMap;
+
+pub(crate) mod constants;
+mod coords;
+mod eval;
+mod latex;
+mod parser;
+mod quantity;
+pub(crate) use quantity::MESSAGES as QUANTITY_MESSAGES;
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Expr {
+    Number(f64),
+    Constant(&'static str),
+    Field(usize),
+    Pending(String),
+    Unary(Unary, Box<Expr>),
+    Binary(Binary, Box<Expr>, Box<Expr>),
+    Diff(Coord, Box<Expr>),
+    Integral(Coord, String, String, Box<Expr>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Unary {
+    Neg,
+    Abs,
+    Sqrt,
+    Sin,
+    Cos,
+    Tan,
+    Asin,
+    Acos,
+    Atan,
+    Exp,
+    Ln,
+    Log10,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Binary {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Pow,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Coord {
+    X,
+    Y,
+    Time,
+    Level,
+    Pressure,
+    Height,
+}
+impl Coord {
+    pub(crate) fn axis(self) -> Axis {
+        match self {
+            Self::X => Axis::Lon,
+            Self::Y => Axis::Lat,
+            Self::Time => Axis::Time,
+            Self::Level | Self::Pressure | Self::Height => Axis::Z,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Symbol {
+    Field(usize),
+    Pending(String),
+    Ambiguous,
+}
+
+#[derive(Default, Debug)]
+pub(crate) struct Names {
+    pub entries: BTreeMap<String, Symbol>,
+    pub count: usize,
+    pub base: usize,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Parsed {
+    pub label: Option<String>,
+    pub tree: Expr,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Constant {
+    pub name: &'static str,
+    pub value: f64,
+    pub unit: &'static str,
+    pub aliases: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Convert {
+    pub scale: f64,
+    pub offset: f64,
+}
+
+mod source;
+pub(crate) use source::Operands;
+
+use crate::{catalog::Inventory, time::Stamp, view::Description};
+use anyhow::{Context, ensure};
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+
+impl Names {
+    pub(crate) fn new(info: &Description, base: usize) -> Self {
+        let mut names = Self {
+            count: info.fields.len(),
+            base,
+            ..Default::default()
+        };
+        for (id, m) in info.fields.iter().enumerate() {
+            names.add(&m.name, Symbol::Field(id));
+        }
+        if let Inventory::Dataset { vars, .. } = &info.inventory {
+            for (key, name) in vars {
+                let value = match names.entries.get(name) {
+                    Some(s @ (Symbol::Field(_) | Symbol::Ambiguous)) => s.clone(),
+                    _ => Symbol::Pending(key.clone()),
+                };
+                names.add(key, value.clone());
+                names.add(name, value);
+            }
+        }
+        // 気温記号 T は実変数 T がないときだけ、登録名または変数名 t と対応させる。
+        if !names.entries.contains_key("T")
+            && let Some(t) = names.entries.get("t").cloned()
+        {
+            names.add("T", t);
+        }
+        names
+    }
+
+    fn add(&mut self, name: &str, value: Symbol) {
+        self.entries
+            .entry(name.to_string())
+            .and_modify(|s| {
+                if *s != value {
+                    *s = Symbol::Ambiguous;
+                }
+            })
+            .or_insert(value);
+    }
+
+    pub(crate) fn parse(&self, input: &str) -> Result<Parsed> {
+        ensure!(
+            !input.chars().any(char::is_control),
+            "数式は1行で入力してください"
+        );
+        parser::parse(input, self)
+    }
+}
+
+impl Coord {
+    fn name(self) -> &'static str {
+        match self {
+            Self::X => "x",
+            Self::Y => "y",
+            Self::Time => "t",
+            Self::Level => "lev",
+            Self::Pressure => "p",
+            Self::Height => "z",
+        }
+    }
+}
+
+impl Expr {
+    fn visit(&self, f: &mut impl FnMut(&Expr)) {
+        f(self);
+        match self {
+            Self::Unary(_, x) | Self::Diff(_, x) | Self::Integral(_, _, _, x) => x.visit(f),
+            Self::Binary(_, x, y) => {
+                x.visit(f);
+                y.visit(f);
+            }
+            _ => {}
+        }
+    }
+
+    fn fields(&self) -> Vec<usize> {
+        let mut ids = vec![];
+        self.visit(&mut |node| {
+            if let Self::Field(i) = node
+                && !ids.contains(i)
+            {
+                ids.push(*i)
+            }
+        });
+        ids
+    }
+
+    pub(crate) fn pending(&self) -> Vec<String> {
+        let mut names = vec![];
+        self.visit(&mut |node| {
+            if let Self::Pending(s) = node
+                && !names.contains(s)
+            {
+                names.push(s.clone())
+            }
+        });
+        names
+    }
+
+    /// 分解した隣接積を明示して、入力欄でも図でもどの変数を使うか分かるようにする。
+    pub(crate) fn display(&self, fields: &[Meta]) -> String {
+        self.format(fields, 0)
+    }
+    fn format(&self, fields: &[Meta], min: u8) -> String {
+        let (prec, text) = match self {
+            Self::Number(x) => (if *x < 0. { 3 } else { 5 }, x.to_string()),
+            Self::Constant(name) => (
+                5,
+                constants::get(name)
+                    .and_then(|c| c.aliases.first())
+                    .copied()
+                    .unwrap_or(name)
+                    .to_string(),
+            ),
+            Self::Field(i) => (5, fields[*i].name.clone()),
+            Self::Pending(s) => (5, s.clone()),
+            Self::Unary(Unary::Neg, x) => (3, format!("-{}", x.format(fields, 3))),
+            Self::Unary(op, x) => (
+                5,
+                format!(
+                    "{}({})",
+                    format!("{op:?}").to_ascii_lowercase(),
+                    x.format(fields, 0)
+                ),
+            ),
+            Self::Binary(op, x, y) => {
+                let (prec, s) = match op {
+                    Binary::Add => (1, " + "),
+                    Binary::Sub => (1, " - "),
+                    Binary::Mul => (2, " * "),
+                    Binary::Div => (2, " / "),
+                    Binary::Pow => (4, "^"),
+                };
+                let right = *op == Binary::Pow;
+                (
+                    prec,
+                    format!(
+                        "{}{s}{}",
+                        x.format(fields, prec + u8::from(right)),
+                        y.format(fields, prec + u8::from(!right))
+                    ),
+                )
+            }
+            Self::Diff(Coord::Level, x) => (5, format!("diff({}, lev)", x.format(fields, 0))),
+            Self::Diff(a, x) => (5, format!("d{}({})", a.name(), x.format(fields, 0))),
+            Self::Integral(axis, lo, hi, x) => (
+                5,
+                format!(
+                    "integral({}, {}, {lo}, {hi})",
+                    x.format(fields, 0),
+                    axis.name()
+                ),
+            ),
+        };
+        if prec < min {
+            format!("({text})")
+        } else {
+            text
+        }
+    }
+
+    // 積分が式の一部なら、残った軸へ結果を展開する。
+    fn depends(&self, a: Axis, fields: &[Meta]) -> bool {
+        match self {
+            Self::Field(i) => match a {
+                Axis::Time => !fields[*i].times.is_empty(),
+                Axis::Z => !fields[*i].levels.is_empty(),
+                _ => true,
+            },
+            Self::Unary(_, e) | Self::Diff(_, e) => e.depends(a, fields),
+            Self::Integral(c, _, _, e) => c.axis() != a && e.depends(a, fields),
+            Self::Binary(_, l, r) => l.depends(a, fields) || r.depends(a, fields),
+            _ => false,
+        }
+    }
+
+    /// 時間積分の #番号・先頭・末尾は、式を入力した時点の表示期間を基準にする。
+    fn bind_times(&mut self, grid: &Meta, window: [Stamp; 2], base: usize) -> Result<()> {
+        match self {
+            Self::Integral(Coord::Time, a, b, inner) => {
+                let lo = grid.times.partition_point(|&t| t < window[0]);
+                let hi = grid.times.partition_point(|&t| t <= window[1]);
+                ensure!(lo < hi, "指定期間に共通する時刻がありません");
+                let m = crate::view::opened(grid, lo..hi);
+                for bound in [a, b] {
+                    if bound.starts_with('#')
+                        || crate::commands::named_index(&m, Axis::Time, bound).is_some()
+                    {
+                        let i = crate::commands::locate(&m, Axis::Time, bound, base)?;
+                        *bound = format!("#{}", base + lo + i);
+                    }
+                }
+                inner.bind_times(grid, window, base)?;
+            }
+            Self::Unary(_, x) | Self::Diff(_, x) | Self::Integral(_, _, _, x) => {
+                x.bind_times(grid, window, base)?
+            }
+            Self::Binary(_, x, y) => {
+                x.bind_times(grid, window, base)?;
+                y.bind_times(grid, window, base)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+/// テキストと参照した登録名・元の変数番号を保存する。新しい変数を追加しても
+/// 暗黙の積や同名の候補を再解釈しない。外部から再帰的な構文木は受け取らない。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Formula {
+    pub(crate) text: String,
+    pub(crate) title: String,
+    pub(crate) ids: Vec<usize>,
+    bindings: BTreeMap<String, usize>,
+    base: usize,
+    pub(crate) when: Option<Stamp>,
+    pub(crate) level: Option<f64>,
+    pub(crate) period: Option<[Stamp; 2]>,
+    horizontal: Option<[usize; 2]>,
+    vertical: Option<usize>,
+    gradient: bool,
+    pub(crate) input_planes: usize,
+}
+
+impl Formula {
+    pub(crate) fn index_base(&self) -> usize {
+        self.base
+    }
+    pub(crate) fn bind(
+        text: &str,
+        parsed: &Parsed,
+        names: &Names,
+        fields: &[Meta],
+        when: Option<Stamp>,
+    ) -> Result<Arc<Self>> {
+        let ids = parsed.tree.fields();
+        ensure!(!ids.is_empty(), "数式には少なくとも1つの変数が必要です");
+        ensure!(parsed.tree.pending().is_empty(), "未取得の変数があります");
+        let bindings = names
+            .entries
+            .iter()
+            .filter_map(|(name, s)| match s {
+                Symbol::Field(i) if ids.contains(i) => Some((name.clone(), *i)),
+                _ => None,
+            })
+            .collect();
+        let title = parsed
+            .label
+            .clone()
+            .unwrap_or_else(|| parsed.tree.display(fields));
+        let mut gradient = false;
+        parsed
+            .tree
+            .visit(&mut |node| gradient |= matches!(node, Expr::Diff(..)));
+        Ok(Arc::new(Self {
+            text: text.into(),
+            title,
+            ids,
+            bindings,
+            base: names.base,
+            when,
+            level: None,
+            period: None,
+            horizontal: None,
+            vertical: None,
+            gradient,
+            input_planes: 0,
+        }))
+    }
+
+    pub(crate) fn surface_heights(&self, fields: &[Meta]) -> Option<[f64; 2]> {
+        let [u, _] = self.horizontal?;
+        let a = crate::catalog::surface_height(fields.get(*self.ids.first()?)?)?;
+        let b = crate::catalog::surface_height(fields.get(u)?)?;
+        (a != b).then_some([a, b])
+    }
+
+    pub(crate) fn signed(&self) -> bool {
+        self.gradient || self.horizontal.is_some() || self.vertical.is_some()
+    }
+    pub(crate) fn advected(
+        &self,
+        fields: &[Meta],
+        horizontal: Option<[usize; 2]>,
+        vertical: Option<usize>,
+    ) -> Result<Arc<Self>> {
+        let mut next = self.clone();
+        next.horizontal = horizontal;
+        next.vertical = vertical;
+        next.ids = next.parse(fields)?.fields();
+        Ok(Arc::new(next))
+    }
+
+    fn parse(&self, fields: &[Meta]) -> Result<Expr> {
+        let names = Names {
+            count: fields.len(),
+            base: self.base,
+            entries: self
+                .bindings
+                .iter()
+                .map(|(k, &id)| (k.clone(), Symbol::Field(id)))
+                .collect(),
+        };
+        ensure!(
+            self.base <= 1 && self.bindings.values().all(|&i| i < fields.len()),
+            "数式の変数番号が範囲外です"
+        );
+        let scalar = names.parse(&self.text)?.tree;
+        // 数式で求めた場にも同じ差分演算を施す。3方向とも元の場を共有する。
+        let term = |wind, axis| {
+            Expr::Binary(
+                Binary::Mul,
+                Box::new(Expr::Diff(axis, Box::new(scalar.clone()))),
+                Box::new(Expr::Field(wind)),
+            )
+        };
+        let add = |x, y| Expr::Binary(Binary::Add, Box::new(x), Box::new(y));
+        let mut flow = self
+            .horizontal
+            .map(|[u, v]| add(term(u, Coord::X), term(v, Coord::Y)));
+        if let Some(i) = self.vertical {
+            let wind = fields.get(i).context("風の成分を確認してください")?;
+            let vertical = match crate::catalog::vertical_component(wind)
+                .context("風の成分を確認してください")?
+            {
+                crate::catalog::VerticalComponent::Omega => Coord::Pressure,
+                crate::catalog::VerticalComponent::W => Coord::Height,
+            };
+            let value = term(i, vertical);
+            flow = Some(if let Some(h) = flow {
+                add(h, value)
+            } else {
+                value
+            });
+        }
+        Ok(if let Some(f) = flow {
+            Expr::Unary(Unary::Neg, Box::new(f))
+        } else {
+            scalar
+        })
+    }
+
+    fn plan(&self, fields: &[Meta]) -> Result<(coords::Common, eval::Evaluator, Meta)> {
+        let mut tree = self.parse(fields)?;
+        ensure!(
+            tree.fields() == self.ids && !self.ids.is_empty(),
+            "数式の参照元が一致しません"
+        );
+        let common = coords::common(fields, &self.ids)?;
+        let m = &common.grid;
+        if let Some(period) = self.period {
+            tree.bind_times(m, period, self.base)?;
+        }
+        let unit = quantity::infer(&tree, fields, m)?;
+        let current = self
+            .when
+            .and_then(|t| m.times.binary_search(&t).ok())
+            .unwrap_or(0);
+        let program = eval::Evaluator::new(&tree, fields, m, self.base, current)?;
+        let mut result = m.clone();
+        result.name = match (self.horizontal, self.vertical) {
+            (Some(_), Some(_)) => format!("3D advection of {}", self.title),
+            (Some(_), None) => format!("Horizontal advection of {}", self.title),
+            (None, Some(_)) => format!("Vertical advection of {}", self.title),
+            _ => self.title.clone(),
+        };
+        if let Some([a, b]) = self.surface_heights(fields) {
+            result.name.push_str(&format!(" ({a} m field, {b} m wind)"));
+        }
+        result.long_name.clear();
+        result.standard_name.clear();
+        result.units = unit;
+        if !tree.depends(Axis::Z, fields) {
+            result.levels.clear();
+            result.bounds_z.clear();
+            result.z_unit.clear();
+            result.z_down = false;
+        }
+        if !tree.depends(Axis::Time, fields) {
+            result.times = Default::default();
+            result.bounds_time.clear();
+            result.durations.clear();
+            result.cell_methods.clear();
+            result.provisional_after = None;
+        }
+        Ok((common, program, result))
+    }
+
+    pub(crate) fn project(&self, info: &mut Description, slot: usize) -> Result<usize> {
+        let (_, program, result) = self.plan(&info.fields)?;
+        *info
+            .fields
+            .get_mut(slot)
+            .context("数式の表示対象がありません")? = result;
+        Ok(program.input_planes())
+    }
+}
+
+impl Parsed {
+    pub(crate) fn unit(&self, fields: &[Meta]) -> Result<String> {
+        // 入力のたびに全期間の交差や積分係数を作らない。確定時に厳密に照合する。
+        let ids = self.tree.fields();
+        let m = ids
+            .iter()
+            .find(|&&i| !fields[i].levels.is_empty())
+            .or(ids.first())
+            .context("数式には少なくとも1つの変数が必要です")?;
+        quantity::infer(&self.tree, fields, &fields[*m])
+    }
+    pub(crate) fn resolve(&mut self, names: &Names) -> Result<()> {
+        fn visit(e: &mut Expr, names: &Names) -> Result<()> {
+            match e {
+                Expr::Pending(key) => {
+                    let Some(Symbol::Field(i)) = names.entries.get(key) else {
+                        anyhow::bail!("変数 {key} を一意に特定できません")
+                    };
+                    *e = Expr::Field(*i);
+                }
+                Expr::Binary(_, l, r) => {
+                    visit(l, names)?;
+                    visit(r, names)?;
+                }
+                Expr::Unary(_, e) | Expr::Diff(_, e) | Expr::Integral(_, _, _, e) => {
+                    visit(e, names)?
+                }
+                _ => {}
+            }
+            Ok(())
+        }
+        visit(&mut self.tree, names)
+    }
+}

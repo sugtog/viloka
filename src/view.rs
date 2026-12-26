@@ -334,6 +334,8 @@ impl View {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Description {
     pub inventory: crate::catalog::Inventory,
+    /// 登録データの起動時だけ適用する表示範囲。元系列は period all で再び選べる。
+    pub initial_periods: Vec<Option<[Stamp; 2]>>,
     /// 表示用の設定を別のファイルに適用しないための更新情報。
     pub revision: u64,
     /// 通常表示用に期間を絞ったメタデータ。巨大なセル面積はサーバーに留める。
@@ -768,6 +770,7 @@ mod description_fields {
             let provisional_after = Stamp::parse("2025-01-01", Calendar::Gregorian).unwrap();
             Description {
                 inventory: Default::default(),
+                initial_periods: vec![],
                 revision: 3,
                 fields: vec![Meta {
                     name: "q".into(),

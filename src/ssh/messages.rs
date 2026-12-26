@@ -1,6 +1,6 @@
 //! 接続前に表示する案内では、実行中の端末の言語設定を使う。
 pub(super) fn localized(text: &str) -> String {
-    if crate::config::Config::load().is_ok_and(|c| c.language == "en") {
+    if crate::config::Config::messages_in_english() {
         crate::i18n::translated(text)
     } else {
         text.to_owned()

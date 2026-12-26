@@ -17,7 +17,7 @@ You can inspect derived fields as easily as the original data. For example, open
 - **Use the GUI or the command line.** Every plotting and calculation command available for your view works in both the plot window and the `vl>` prompt. To see departures from climatology, click **Anomaly** in the **Analysis** menu, press **Ctrl+A** or type `anomaly`.
 - **Explore any pair of axes.** Choose two of the available axes from longitude, latitude, time and vertical level. Drag to zoom on a map, follow a vertical profile through time or average over a latitude band to track a signal across longitudes.
 - **Start with automatic colors.** Viloka selects a colormap for the variable and sets the range and interval from the data. Anomalies use contrasting colors on either side of zero. You can change the palette and levels or let the scale follow the selected region.
-- **Compute a field with one command.** Display a climatology, take a gradient, integrate a layer or apply a filter. For wind, calculate convergence, divergence or curl. Viloka reuses loaded grids and runs large jobs in parallel when resources permit.
+- **Compute a field with one command.** Combine variables from different files in a formula, plot advection, calculate anomalies or integrate a layer. Viloka reuses loaded grids and runs large jobs in parallel when resources permit.
 
 ### How Viloka compares
 
@@ -27,7 +27,7 @@ Viloka bridges the gap between a file viewer and a general-purpose analysis syst
 |---|---|---|
 | Browse a time sequence | Step through a remote dataset over SSH and switch from a map to a filtered section. | [Ncview](https://manpages.debian.org/unstable/ncview/ncview.1.en.html) is a simple choice for looping through netCDF slices in X11. It caches frames for replay. |
 | Make a map | Start with automatic colors, contour intervals and units, then adjust them in the plot window. | [Panoply](https://www.giss.nasa.gov/tools/panoply/) offers over 200 projections compared with nine in Viloka, plus THREDDS and OPeNDAP catalog browsing. |
-| Calculate a field | Switch between a field, its climatology and its anomalies in the same window. | [GrADS](https://github.com/j-m-adams/GrADS) offers more flexibility for custom formulas, nested expressions and scripted analyses. |
+| Calculate a field | Enter a formula or build it in the GUI, then switch between the result, its climatology and its anomalies. | [GrADS](https://github.com/j-m-adams/GrADS) supports scripts for repeatable, multistep analyses. |
 
 ## Install
 
@@ -40,6 +40,8 @@ curl -fsSL https://github.com/sugtog/viloka/releases/latest/download/get.sh | sh
 The installer selects the build for your machine, installs `~/.local/bin/vl` and adds the directory to your shell's search path. No administrator privileges are needed. If another program already uses `vl` on your path or at the install location, the installer stops without replacing it.
 
 **Open a new terminal or reconnect over SSH** to use `vl`.
+
+The installer and Viloka check `LC_ALL`, `LC_MESSAGES` and `LANG` in that order. They use Japanese if the first nonempty value identifies a Japanese locale. They use English otherwise, including when the locale is unset or unrecognized. In Viloka, `language ja` and `language en` override this choice.
 
 ## Quick start over SSH
 
@@ -98,6 +100,24 @@ Viloka reads netCDF, GRIB1/2 and GrADS files (`.ctl` with binary data). Longitud
 
 For public ERA5, use `final` for the finalized record or `all` to include provisional data. You can also name fields with `--vars` (or `--var`, `--field`) and specify `--time TIME` or `--range START END`. Run `vl --help` (`vl -h`, `vl help`) for launch options or `vl --version` for the installed version.
 
+### Register files and set the opening period
+
+On the machine that holds the data, add a table to `~/.config/viloka/data.toml`. Here each variable has its own directory, except that `u` and `v` share the same yearly wind files.
+
+```toml
+[datasets.era5]
+root = "/data/era5"
+pattern = "{var}/{var}_????.nc"
+names = ["q", "t", "z", "u", "v", "w"]
+patterns.u = "wind/wind_????.nc"
+patterns.v = "wind/wind_????.nc"
+period = ["2018-01", "2018-02"]
+```
+
+Run `vl -d era5` to choose a field or enter a formula. The example opens January and February 2018, including the last time step in February. Use years, months, dates or timestamps. You can also write `period = "2018-01..2018-02"`. Omit `period` to open the entire record. In a session, `period all` restores the full record. Climatologies can use years outside the opening period.
+
+To map a short name to a name in the file, use an entry such as `variables.u = "ugrd"`. You can also open several series directly, for example `vl 't/t_????.nc' 'z/z_????.nc' 'wind/wind_????.nc'`.
+
 ## Maps and sections
 
 Use `axes X Y` to choose the horizontal and vertical axes. For example, `axes lat lev 135E #1` draws a north–south section along 135°E at the first time step.
@@ -130,7 +150,7 @@ save hov.png
 
 ## Analysis
 
-Type a command and press **Enter**, or open `analysis` to choose an operation. The examples are independent. Use `analysis off` to clear a mean, integral or derivative.
+Type a command and press **Enter**, or open `analysis` to choose an operation. The examples are independent. Use `analysis off` to clear the calculation.
 
 | Task | Examples |
 |---|---|
@@ -138,8 +158,27 @@ Type a command and press **Enter**, or open `analysis` to choose an operation. T
 | Average or integrate | `mean lat 5S..5N`, `mean time #1..#8`, `integral lev 1000..500`. Pressure-level means use layer thickness as weights. For specific humidity, Viloka integrates with pressure in Pa and divides by gravity to give water mass per unit area in kg m⁻². Use `unit mm` for equivalent water depth. |
 | Gradients | `gradient lon` and `gradient lat` give eastward and northward derivatives per meter. `gradient mag` gives the horizontal magnitude. Use `gradient lev` or `gradient time` for vertical or time derivatives. |
 | Wind diagnostics | `convergence u v`, `divergence u v` and `curl u v` give horizontal convergence, divergence and relative vorticity. |
+| Advection | Choose **Analysis → Advection** or type `advection`. For the current scalar, use `advection horizontal u v`, `advection vertical w` or `advection 3d u v w`. Viloka offers matching winds to load from the dataset or nearby files. You can also add files manually. |
 | Resampling | `resample 1d mean` takes daily means and `resample 1mo sum` adds samples by month. `resample mean` and `resample sum` prompt for an interval. Reset with `resample off`. For totals from rates, use `integral time #1..#24`. |
 | Filtering | `filter time lanczos bandpass 20d 100d` or `filter space lon butterworth lowpass 1000km`. Choose `lowpass`, `highpass` or `bandpass` for `time`, `space`, `space lon` or `space lat`. Use `filter off time` to clear the time filter or `filter off` to clear all filters. |
+
+### Calculate a field
+
+Choose **Analysis → Formula** or type `calc`. Type or paste an expression, or click variables, constants, functions and operators to insert them at the cursor. **Tab** inserts the selected item. Check the preview and press **Enter**. The same expressions work at the `vl>` prompt.
+
+| Example | Result |
+|---|---|
+| `calc speed = sqrt(u^2 + v^2)` | Wind speed from two components in the same file or in separate files |
+| `calc MSE = c_p*t + z + L_v*q` | Moist static energy in J kg⁻¹ when `z` is geopotential, as in ERA5. For height in meters, use `g*z` instead of `z`. |
+| `calc aXY+bY/Z where a=2,b=0.5` | `2*X*Y + 0.5*Y/Z` for fields `X`, `Y` and `Z` |
+| `calc u*dx(q)` | The same product as `calc u∂q/∂x` or `calc u\frac{\partial q}{\partial x}` |
+| `calc integral(q,lev,1000,500)` | Water vapor in the 1000–500 hPa layer, equivalent to `calc \int_{500}^{1000} q\,dp/g` on a pressure axis in hPa |
+
+Viloka matches times and levels by coordinate and requires the same horizontal grid. It converts recognized units to SI and evaluates the formula before resampling, climatologies and filters. Missing values propagate. You can apply `advection` to the result. Use `calc off` to return to the source field.
+
+- **Names.** Exact field names take priority. `T` also denotes `t` if there is no field named `T`. `c_pt2m` means `c_p*t2m` if the product is unambiguous. Use `*` to separate factors, backticks around special names and the displayed `@number` to distinguish duplicate names. All 46 constants from `kochi.constants` are available by name. Common symbols include `g`, `c_p`, `R_d` and `L_v` (vaporization at 0 °C). Use `const.g` if a field is named `g`.
+- **Functions.** Use `+ - * / ^`, parentheses, `abs`, `sqrt`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `exp`, `ln` or `log` (natural logarithm) and `log10`. Use dimensionless arguments for logarithms and exponentials. Trigonometric functions use radians. The formula editor also accepts LaTeX fractions, powers, roots, derivatives and definite integrals.
+- **Coordinates and units.** `dx` and `dy` differentiate per meter, `dp` per Pa, `dz` per meter of height and `dt` per second. You can also use `diff(q,lev)`. Pressure-level `integral` with `lev` uses positive pressure thickness divided by gravity. With `p`, the integral is signed and uses Pa, without dividing by gravity. Advection is the negative wind–gradient product. Its vertical term uses pressure velocity on pressure levels and upward velocity on height levels.
 
 ## Commands and shortcuts
 

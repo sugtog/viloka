@@ -22,6 +22,10 @@ mod panel;
 /// 反転ボタンの幅。色見本自体をクリックした場合は従来どおりその行を確定する。
 pub(crate) const REVERSE_WIDTH: f64 = 40.;
 
+// 数式の区分と入力位置は、通常の候補行とは別のクリック位置を持つ。
+pub(crate) const FORMULA_GROUP: usize = usize::MAX - 4;
+pub(crate) const FORMULA_CURSOR: usize = usize::MAX / 2;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Style {
     Input,

@@ -300,6 +300,25 @@ pub fn serve(server: Server, args: Option<Vec<String>>, remote: bool, login: boo
                         }
                         continue;
                     }
+                    Request::WindSources(i, field) => {
+                        let choices = (|| {
+                            let m = info.fields.get(field).context("変数が見つかりません")?;
+                            let s = engine.stores.get(field).context("変数が見つかりません")?;
+                            let before = latest.load(Ordering::Acquire);
+                            crate::catalog::wind_files::candidates(&args, m, &s.paths, &|| {
+                                ensure!(latest.load(Ordering::Acquire) == before, "中止しました");
+                                Ok(())
+                            })
+                        })();
+                        reply.send(Reply::WindSources(
+                            i,
+                            choices.map_err(|e: anyhow::Error| format!("{e:#}")),
+                        ))?;
+                        if !remote {
+                            crate::app::wake();
+                        }
+                        continue;
+                    }
                     Request::Choices(i, name) => {
                         if latest.load(Ordering::Acquire) == i {
                             let choices = crate::catalog::registered_vars(&name);
@@ -414,6 +433,7 @@ pub fn serve(server: Server, args: Option<Vec<String>>, remote: bool, login: boo
                     Ok(())
                 };
                 let source = !pre
+                    && view.analysis.formula().is_none()
                     && plot.is_none()
                     && view.layers().iter().any(|&i| {
                         info.fields
@@ -458,7 +478,11 @@ pub fn serve(server: Server, args: Option<Vec<String>>, remote: bool, login: boo
                             });
                             let job = Plot {
                                 id,
-                                info: info.clone(),
+                                info: if f.view.analysis.formula().is_some() {
+                                    Arc::new(engine.info.clone())
+                                } else {
+                                    info.clone()
+                                },
                                 frame: f,
                                 size,
                                 warm: pre,
@@ -626,7 +650,10 @@ pub fn serve(server: Server, args: Option<Vec<String>>, remote: bool, login: boo
                 Request::Cached(id, v, _) if !ahead.has_payload(id, &v) => {
                     tx.send(Reply::NotCached(id, Box::new(v)))?;
                 }
-                Request::Cached(..) | Request::Probe(..) | Request::Scale(..) => jobs.send(req)?,
+                Request::Cached(..)
+                | Request::Probe(..)
+                | Request::Scale(..)
+                | Request::WindSources(..) => jobs.send(req)?,
                 _ => {}
             }
         }

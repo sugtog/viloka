@@ -47,6 +47,8 @@ const ROUTES: &[(&str, Operation)] = &[
     ("map", Open(Menu::Group(Group::Map))),
     ("plot", Open(Menu::Group(Group::Plot))),
     ("analysis", Open(Menu::Group(Group::Analysis))),
+    ("calc", Open(Menu::Formula)),
+    ("advection", Open(Menu::Advection)),
     ("sections", Open(Menu::Group(Group::Sections))),
     ("mean", Open(Menu::Mean)),
     ("integral", Open(Menu::Integral)),
@@ -205,6 +207,10 @@ pub(crate) fn menu_commands() -> Vec<String> {
 
 pub(crate) fn arguments(cmd: &str) -> Vec<String> {
     match cmd {
+        "advection" => ["horizontal", "vertical", "3d"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
         "proj" => Projection::ALL
             .into_iter()
             .map(|p| p.name().to_ascii_lowercase())
@@ -283,6 +289,7 @@ pub(super) fn hint(id: Menu, op: &Operation, index: usize) -> String {
         Open(Menu::IntegralRange(axis)) => return format!("integral {}", axis.name()),
         SetResample(Some(spec)) => return format!("resample {} {}", spec.interval, spec.method),
         Analyze(cmd) => return (*cmd).to_owned(),
+        Advect(c) => return c.command(),
         Open(Menu::FilterMethods(target)) => {
             return format!("filter {}", target.command());
         }

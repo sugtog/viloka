@@ -180,7 +180,20 @@ impl Control {
                 &labels::unit(&field.units),
             );
             add(&mut rows, "集計方法", "Cell methods", &field.cell_methods);
-            if let Some(source) = self.info.sources.get(i) {
+            if let Some(calc) = v.analysis.formula() {
+                add(&mut rows, "数式", "Expression", &calc.text);
+                for &id in &calc.ids {
+                    let m = &self.original.fields[id];
+                    let source = self.original.sources.get(id).map_or("", String::as_str);
+                    rows.push(format!(
+                        "@{}   {}  [{}]    {}",
+                        id + calc.index_base(),
+                        m.name,
+                        labels::unit(&m.units),
+                        source
+                    ));
+                }
+            } else if let Some(source) = self.info.sources.get(i) {
                 add(&mut rows, "入力元", "Source", source);
             }
             if let Some(end) = field.provisional_after

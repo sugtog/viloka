@@ -25,6 +25,12 @@ impl Control {
         }
         let (name, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
         let rest = rest.trim();
+        if name == "calc" && !rest.is_empty() {
+            return self.formula_command(rest);
+        }
+        if name == "advection" && !rest.is_empty() {
+            return self.advection_command(rest);
+        }
         if name == "plev" {
             return self.submit_one(&format!("lev {rest}"));
         }

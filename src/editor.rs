@@ -13,6 +13,7 @@ pub(crate) fn command_parts(line: &str) -> impl Iterator<Item = &str> {
     std::iter::from_fn(move || {
         let part = rest.take()?;
         if !part.trim_start().starts_with('!') {
+            let formula = part.split_whitespace().next() == Some("calc");
             let mut quote = None;
             let mut chars = part.char_indices();
             while let Some((i, ch)) = chars.next() {
@@ -21,12 +22,22 @@ pub(crate) fn command_parts(line: &str) -> impl Iterator<Item = &str> {
                 } else if quote == Some(ch) {
                     quote = None;
                 } else if quote.is_none() {
+                    // LaTeX の絶対値をコマンドの区切りと混同しない。
+                    if formula
+                        && ch == '|'
+                        && ["\\left", "\\right"]
+                            .iter()
+                            .any(|s| part[..i].trim_end().ends_with(*s))
+                    {
+                        continue;
+                    }
                     if matches!(ch, ';' | '|') {
                         rest = Some(&part[i + 1..]);
                         return Some(&part[..i]);
                     }
-                    if matches!(ch, '\'' | '"')
-                        && (i == 0 || part[..i].ends_with(char::is_whitespace))
+                    if ch == '`' && formula
+                        || matches!(ch, '\'' | '"')
+                            && (i == 0 || part[..i].ends_with(char::is_whitespace))
                     {
                         quote = Some(ch);
                     }

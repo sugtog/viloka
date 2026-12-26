@@ -5,9 +5,18 @@ use crate::{
     engine::Engine,
 };
 use Key::*;
+mod calculations;
 mod interactions;
 mod palette;
 mod sources;
+
+// 日本語の操作画面を検査する試験は実行環境のロケールに依存させない。
+fn japanese() -> Config {
+    Config {
+        language: "ja".into(),
+        ..Config::default()
+    }
+}
 
 struct Session {
     app: App,
@@ -42,7 +51,7 @@ impl Session {
         engine.info.registered.clear();
         let c = Control::new(
             Arc::new(engine.info.clone()),
-            Config::default(),
+            japanese(),
             History::default(),
         );
         let (client, server) = channel::pair();

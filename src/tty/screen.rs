@@ -10,6 +10,7 @@ use std::{
     io::{self, Write},
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+mod formula;
 
 // 端末が扱える色数に合わせ、選択行の前景と背景だけを対にして指定する。
 fn selection(dark: bool, term: &str, depth: &str) -> Option<(Color, Color)> {
@@ -198,6 +199,17 @@ impl Screen {
             for line in output.lines() {
                 write!(buf, "{}\r\n", clean(line))?;
             }
+        }
+        if prompt.formula {
+            self.above = formula::draw(&mut buf, prompt, width, height)?;
+            out.write_all(&buf)?;
+            out.flush()?;
+            self.size = size;
+            let mut cache = prompt.clone();
+            cache.accepted = None;
+            cache.shell_output = None;
+            self.last = Some(cache);
+            return Ok(());
         }
 
         let note = !prompt.note.is_empty() && height > 1;

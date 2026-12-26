@@ -2,8 +2,21 @@
 # Download the binary for this host, then use the same installer as the archive.
 set -eu
 
+case ${LC_ALL:-${LC_MESSAGES:-${LANG:-}}} in
+    [jJ][aA]|[jJ][aA]_*|[jJ][aA]-*|[jJ][aA].*|[jJ][aA]@*) language=ja ;;
+    *) language=en ;;
+esac
+
+say() {
+    if [ "$language" = ja ]; then fmt=$1; else fmt=$2; fi
+    shift 2
+    printf "$fmt" "$@"
+    printf '\n'
+}
+
 fail() {
-    printf 'viloka: %s\n' "$*" >&2
+    printf 'viloka: ' >&2
+    say "$@" >&2
     exit 1
 }
 
@@ -15,22 +28,22 @@ platform() {
         Darwin/x86_64)
             # Rosetta reports the process architecture, not the hardware.
             [ "$(sysctl -in sysctl.proc_translated 2>/dev/null || :)" = 1 ] ||
-                fail "The macOS release requires Apple Silicon."
+                fail 'macOS 版には Apple Silicon が必要です。' 'The macOS release requires Apple Silicon.'
             ;;
         Linux/x86_64|Linux/amd64)
             libc=$(getconf GNU_LIBC_VERSION 2>/dev/null) ||
-                fail "The Linux release requires glibc 2.28 or later."
+                fail 'Linux 版には glibc 2.28 以降が必要です。' 'The Linux release requires glibc 2.28 or later.'
             case "$libc" in
                 "glibc 2."*) minor=${libc#glibc 2.}; minor=${minor%%.*} ;;
-                *) fail "Unsupported C library: $libc" ;;
+                *) fail '未対応の C ライブラリです: %s' 'Unsupported C library: %s' "$libc" ;;
             esac
-            case "$minor" in ''|*[!0-9]*) fail "Invalid glibc version: $libc" ;; esac
-            [ "$minor" -ge 28 ] || fail "Found $libc. The Linux release requires glibc 2.28 or later."
+            case "$minor" in ''|*[!0-9]*) fail 'glibc のバージョンを確認できません: %s' 'Invalid glibc version: %s' "$libc" ;; esac
+            [ "$minor" -ge 28 ] || fail '%s が見つかりました。Linux 版には glibc 2.28 以降が必要です。' 'Found %s. The Linux release requires glibc 2.28 or later.' "$libc"
             target=x86_64-unknown-linux-gnu
             digest=@linux@
             return
             ;;
-        *) fail "No binary release for $os/$cpu." ;;
+        *) fail '%s/%s 用の配布版はありません。' 'No binary release for %s/%s.' "$os" "$cpu" ;;
     esac
     target=aarch64-apple-darwin
     digest=@mac@
@@ -51,11 +64,11 @@ install_viloka() {
         Darwin) hash=$(shasum -a 256 < "$archive") ;;
         Linux)  hash=$(sha256sum < "$archive") ;;
     esac
-    [ "${hash%% *}" = "$digest" ] || fail "The download does not match the release."
+    [ "${hash%% *}" = "$digest" ] || fail '取得したファイルが配布物と一致しません。' 'The download does not match the release.'
     tar -xzf "$archive" -C "$work" "$name/install.sh" "$name/bin/vl"
     dir=$work/$name
     VILOKA_INSTALL_VERSION=$version sh "$dir/install.sh" --binary "$dir/bin/vl" </dev/null >/dev/null
-    printf 'Installed: %s/bin/vl\n' "${PREFIX:-$HOME/.local}"
+    say '%s/bin/vl にインストールしました。' 'Installed Viloka at %s/bin/vl.' "${PREFIX:-$HOME/.local}"
     sh "$dir/install.sh" --path </dev/null
 }
 

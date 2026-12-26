@@ -204,6 +204,8 @@ impl Control {
         }
         add(&cmd, "断面図", "Sections", "axes");
         add(&cmd, "解析", "Analysis", "analysis");
+        add(&cmd, "数式", "Formula", "calc");
+        add(&cmd, "移流", "Advection", "advection");
         if self.has_analysis_axis(Menu::Mean) {
             add(&cmd, "平均", "Mean", "mean");
         }

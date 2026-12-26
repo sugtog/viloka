@@ -40,6 +40,9 @@ pub struct Engine {
     args: Vec<String>,
     aligned: Vec<usize>,
     resampled: Option<Sampling>,
+    formula: Option<(usize, std::sync::Arc<crate::calc::Formula>)>,
+    operands: crate::calc::Operands,
+    formula_subset: bool,
     input: ReadOptions,
     climate: Climate,
     archive: Option<Option<Vec<Store>>>,
@@ -132,7 +135,10 @@ impl Engine {
     /// 変数を重ねるたびに背景の緯度帯や断面を取り直さない。
     /// check_extension で変数順と座標を確認し、読み取り元は新しいセッションを使う。
     pub(crate) fn reuse_cloud_planes(&mut self, previous: &mut Self) {
-        if self.resampled == previous.resampled && self.input.ahead.extends(&previous.input.ahead) {
+        if self.formula == previous.formula
+            && self.resampled == previous.resampled
+            && self.input.ahead.extends(&previous.input.ahead)
+        {
             for (new, old) in self.stores.iter_mut().zip(&mut previous.stores) {
                 new.take_planes(old);
             }
@@ -177,11 +183,46 @@ impl Engine {
         check: &dyn Fn() -> Result<()>,
     ) -> Result<Self> {
         let (mut c, inventory) = catalog::open_checked(args, check, &input)?;
+        // 入力の同一性は、式や表示層を作る前のファイル列で判定する。
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut revision = DefaultHasher::new();
+        let mut seen = std::collections::HashSet::new();
+        for path in c.fields.iter().flat_map(|f| &f.paths) {
+            if seen.insert(path) {
+                check()?;
+                path.hash(&mut revision);
+                crate::store::signature(path)?.hash(&mut revision);
+            }
+        }
+        // 登録の period は起動時の表示設定。途中で指定した period と同じく
+        // View で制限し、全期間表示と気候値のために収録時刻を残しておく。
+        let mut initial_periods = Vec::new();
+        if args[0] == "-d" {
+            for (source, p) in c.fields.iter().zip(&mut c.periods) {
+                let t = &source.meta.times;
+                let window = (p.len() < t.len()).then(|| [t[p.start], t[p.end - 1]]);
+                initial_periods.push(window);
+                *p = 0..source.meta.nt();
+            }
+        }
         let ids = view.map(View::coordinates).unwrap_or_default();
         ensure!(
             ids.iter().all(|&id| id < c.fields.len()),
             "変数が見つかりません"
         );
+        // 式は生の格子値から計算し、その結果を集計・リサンプリングする。
+        let formula = view.and_then(|v| v.analysis.formula().map(|f| (v.var, f.clone())));
+        let mut operands = crate::calc::Operands::default();
+        let mut formula_subset = false;
+        if let Some((slot, f)) = &formula {
+            ensure!(ids == [*slot], "数式の表示中は重ね描きできません");
+            formula_subset = f.ids.iter().any(|&i| {
+                c.fields
+                    .get(i)
+                    .is_some_and(|s| c.periods[i].len() != s.meta.nt())
+            });
+            operands = f.attach(&mut c, *slot, input.generation.clone(), false)?;
+        }
         // 時刻をまとめた後では、元の標本が異なる系列も同じ軸に見える。
         // 画面側と同じ順に、先に重ね描きの共通時刻・共通層を確定する。
         let mut aligned = vec![];
@@ -220,18 +261,9 @@ impl Engine {
             .iter_mut()
             .map(|s| std::mem::take(&mut s.meta.area))
             .collect();
-        use std::hash::{DefaultHasher, Hash, Hasher};
-        let mut revision = DefaultHasher::new();
-        let mut seen = std::collections::HashSet::new();
-        for path in fields.iter().flat_map(|f| &f.paths) {
-            if seen.insert(path) {
-                check()?;
-                path.hash(&mut revision);
-                crate::store::signature(path)?.hash(&mut revision);
-            }
-        }
         let info = Description {
             inventory,
+            initial_periods,
             revision: revision.finish(),
             fields: fields
                 .iter()
@@ -264,7 +296,14 @@ impl Engine {
         let stores = fields
             .into_iter()
             .enumerate()
-            .map(|(i, s)| Store::new(s, stats_cache(i, resampled.as_ref(), &input)))
+            .map(|(i, s)| {
+                let cache = if formula.as_ref().is_some_and(|(slot, _)| *slot == i) {
+                    None
+                } else {
+                    stats_cache(i, resampled.as_ref(), &input)
+                };
+                Store::new(s, cache)
+            })
             .collect();
         Ok(Self {
             info,
@@ -279,6 +318,9 @@ impl Engine {
             input,
             aligned,
             resampled,
+            formula,
+            operands,
+            formula_subset,
             climate: Climate::default(),
             archive: None,
             ranges: vec![],
@@ -297,9 +339,12 @@ impl Engine {
             "変数が見つかりません"
         );
         let limited = v.time_limits.map(|ab| (ids.clone(), ab));
+        let same_formula =
+            self.formula.as_ref().map(|(i, f)| (*i, f)) == v.analysis.formula().map(|f| (v.var, f));
         let same_sampling = self.resampled.as_ref().map(|s| (&s.ids, s.spec, s.input))
             == v.resample.map(|s| (&ids, s, v.resample_input));
-        let same_axes = same_sampling
+        let same_axes = same_formula
+            && same_sampling
             && self.limited == limited
             && self
                 .checked_axes
@@ -316,7 +361,8 @@ impl Engine {
             self.limited = None;
             self.cloud_levels = Default::default();
         }
-        if !same_sampling
+        if !same_formula
+            || !same_sampling
             || self.aligned != ids && !self.aligned.is_empty()
             || !same_axes
                 && ids.len() > 1
@@ -336,6 +382,16 @@ impl Engine {
                 Some(v),
                 &|| Ok(()),
             )?;
+            if !same_formula
+                && next.info.revision == self.info.revision
+                && self.aligned.is_empty()
+                && next.aligned.is_empty()
+                && self.resampled.is_none()
+                && next.resampled.is_none()
+            {
+                next.operands
+                    .transfer(&self.operands, &mut next.stores, &mut self.stores);
+            }
             next.activate(&self.input.ahead);
             *self = next;
         }
@@ -399,7 +455,9 @@ impl Engine {
             // 気候値は変数ごとの全時刻で作り、風の2成分だけは Cycle で再び交差を取る。
             let mut reference = catalog::open_reference(&self.args)?;
             if reference.is_none()
-                && (!self.aligned.is_empty() || self.resampled.as_ref().is_some_and(|s| s.subset))
+                && (self.formula_subset
+                    || !self.aligned.is_empty()
+                    || self.resampled.as_ref().is_some_and(|s| s.subset))
             {
                 // 表示用の先読み先は参照用の Reader で上書きしない。
                 let options = ReadOptions {
@@ -409,6 +467,9 @@ impl Engine {
                 reference = Some(catalog::open_checked(&self.args, &|| Ok(()), &options)?.0);
             }
             self.archive = Some(if let Some(mut cat) = reference {
+                if let Some((slot, f)) = &self.formula {
+                    f.attach(&mut cat, *slot, self.input.generation.clone(), true)?;
+                }
                 cat.match_grid(&v.shared)?;
                 if let Some(sampling) = &self.resampled {
                     sampling.wrap(&mut cat, &self.input, true)?;
@@ -419,8 +480,12 @@ impl Engine {
                     .into_iter()
                     .enumerate()
                     .map(|(i, s)| {
-                        let mut store =
-                            Store::new(s, stats_cache(i, self.resampled.as_ref(), &self.input));
+                        let cache = if self.formula.as_ref().is_some_and(|(slot, _)| *slot == i) {
+                            None
+                        } else {
+                            stats_cache(i, self.resampled.as_ref(), &self.input)
+                        };
+                        let mut store = Store::new(s, cache);
                         store.set_budget(96 * 1024 * 1024 / n);
                         store
                     })
@@ -1003,7 +1068,9 @@ impl Engine {
             let current = done;
             done += 1;
             // 断面や領域平均に切り出す前に元の格子で微分する。隣接面は進捗に重複計上しない。
-            if v.analysis.derived() && !matches!(v.analysis, Analysis::Integral { .. }) {
+            if v.analysis.derived()
+                && !matches!(v.analysis, Analysis::Integral { .. } | Analysis::Formula(_))
+            {
                 crate::analysis::differentiate(v, fields, t, z, &mut |t, z| {
                     read_input(t, z, current)
                 })
@@ -1352,7 +1419,8 @@ fn quick_scale(v: &View, m: &crate::model::Meta) -> bool {
             && !v.varies(Axis::Time)
             && m.nt() > 1
             // 少数の集計区間でも、元の時刻列は長いことがある。
-            && (v.resample.is_some()
+            && (v.analysis.formula().is_some()
+                || v.resample.is_some()
                 || v.range_region.is_some()
                 || v.filters.active()
                 || m.nt() > 12
@@ -1435,7 +1503,7 @@ pub(crate) fn stats_key(v: &View) -> View {
         all_levels: v.all_levels,
         exact_range: v.exact_range,
         filters: v.filters.clone(),
-        analysis: v.analysis,
+        analysis: v.analysis.clone(),
         resample: v.resample,
         resample_input: v.resample_input,
         ..Default::default()

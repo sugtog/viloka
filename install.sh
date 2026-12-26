@@ -2,8 +2,25 @@
 # ソースと配布用アーカイブで同じ導入手順を使う。
 set -eu
 
+case ${LC_ALL:-${LC_MESSAGES:-${LANG:-}}} in
+    [jJ][aA]|[jJ][aA]_*|[jJ][aA]-*|[jJ][aA].*|[jJ][aA]@*) language=ja ;;
+    *) language=en ;;
+esac
+
+message() {
+    if [ "$language" = ja ]; then fmt=$1; else fmt=$2; fi
+    shift 2
+    printf "$fmt" "$@"
+}
+
+say() {
+    message "$@"
+    printf '\n'
+}
+
 usage() {
-    cat <<'EOF'
+    if [ "$language" = ja ]; then
+        cat <<'EOF'
 ./install.sh                 導入・更新（bin/vl がなければソースからビルド）
 ./install.sh --binary FILE   指定した実行ファイルを使って導入・更新
 ./install.sh --path [SHELL]  導入先をシェルの起動時に PATH に追加（既定は $SHELL）
@@ -11,10 +28,21 @@ usage() {
 
 導入先は $PREFIX/bin/vl。PREFIX の既定値は $HOME/.local です。
 EOF
+    else
+        cat <<'EOF'
+./install.sh                 Install or update (build from source if bin/vl is missing)
+./install.sh --binary FILE   Install or update using the specified executable
+./install.sh --path [SHELL]  Add the install directory to PATH at shell startup (default: $SHELL)
+./install.sh --uninstall     Remove vl installed by this script
+
+The destination is $PREFIX/bin/vl. PREFIX defaults to $HOME/.local.
+EOF
+    fi
 }
 
 fail() {
-    printf 'install.sh: %s\n' "$*" >&2
+    printf 'install.sh: ' >&2
+    say "$@" >&2
     exit 1
 }
 
@@ -25,14 +53,17 @@ case "$#:${1-}" in
     1:-h|1:--help) usage; exit 0 ;;
     1:--uninstall) remove=yes ;;
     1:--path|2:--path) ;;
-    2:--binary) binary=$2; [ -n "$binary" ] || fail "実行ファイルを指定してください。" ;;
+    2:--binary) binary=$2; [ -n "$binary" ] || fail '実行ファイルを指定してください。' 'Specify an executable.' ;;
     *) usage >&2; exit 2 ;;
 esac
 
-prefix=${PREFIX:-${HOME:?HOME または PREFIX を指定してください。}/.local}
+if [ -z "${PREFIX:-}" ] && [ -z "${HOME:-}" ]; then
+    fail 'HOME または PREFIX を指定してください。' 'Set HOME or PREFIX.'
+fi
+prefix=${PREFIX:-$HOME/.local}
 case "$prefix" in
     /*) prefix=${prefix%/} ;;
-    *) fail "PREFIX には絶対パスを指定してください。" ;;
+    *) fail 'PREFIX には絶対パスを指定してください。' 'PREFIX must be an absolute path.' ;;
 esac
 dest=$prefix/bin/vl
 record=$prefix/share/viloka/install.cksum
@@ -41,7 +72,7 @@ file_id() {
     case "$(uname -s)" in
         Darwin) stat -f '%d:%i' "$1" ;;
         Linux) stat -c '%d:%i' "$1" ;;
-        *) fail "導入先のファイルを確認できません。" ;;
+        *) fail '導入先のファイルを確認できません。' 'Cannot check the installed file.' ;;
     esac
 }
 
@@ -50,19 +81,19 @@ check_install() {
     managed=no
     sum= dest_id= record_id=
     if [ -L "$record" ] || { [ -e "$record" ] && [ ! -f "$record" ]; }; then
-        fail "導入記録を確認してください。$record"
+        fail '導入記録を確認してください。%s' 'Check the installation record: %s' "$record"
     fi
     if [ -f "$record" ]; then
         [ -f "$dest" ] && [ ! -L "$dest" ] ||
-            fail "導入記録と実行ファイルが一致しません。$dest"
+            fail '導入記録と実行ファイルが一致しません。%s' 'The installation record and executable do not match: %s' "$dest"
         sum=$(cksum < "$dest")
         printf 'viloka-v1 %s\n' "$sum" | cmp -s - "$record" ||
-            fail "導入記録と実行ファイルが一致しません。$record"
-        dest_id=$(file_id "$dest") || fail "実行ファイルを確認できません。$dest"
-        record_id=$(file_id "$record") || fail "導入記録を確認できません。$record"
+            fail '導入記録と実行ファイルが一致しません。%s' 'The installation record and executable do not match: %s' "$record"
+        dest_id=$(file_id "$dest") || fail '実行ファイルを確認できません。%s' 'Cannot check the executable: %s' "$dest"
+        record_id=$(file_id "$record") || fail '導入記録を確認できません。%s' 'Cannot check the installation record: %s' "$record"
         managed=yes
     elif [ -e "$dest" ] || [ -L "$dest" ]; then
-        fail "既存の $dest は上書きできません。別の PREFIX を指定してください。"
+        fail '既存の %s は上書きできません。別の PREFIX を指定してください。' 'Cannot overwrite %s. Choose another PREFIX.' "$dest"
     fi
 }
 
@@ -82,17 +113,17 @@ points_to_dest() (
 
 check_install
 if [ "$remove" = yes ]; then
-    [ "$managed" = yes ] || fail "この手順で導入したファイルと確認できないため、削除しません。$dest"
+    [ "$managed" = yes ] || fail 'この手順で導入したファイルと確認できないため、削除しません。%s' 'Not removing an executable without a matching installation record: %s' "$dest"
     rm "$dest" "$record"
     rmdir "$prefix/share/viloka" 2>/dev/null || :
-    printf '%s を削除しました。\n' "$dest"
+    say '%s を削除しました。' 'Removed %s.' "$dest"
     exit 0
 fi
 
 # PATH にある別の vl を隠さない。--path でも同じ確認を行う。
 if other=$(command -v vl); then
     [ "$managed" = yes ] && points_to_dest "$other" ||
-        fail "PATH に別の vl があります。$other"
+        fail 'PATH に別の vl があります。%s' 'Another vl is on PATH: %s' "$other"
 fi
 initial_state="$managed:$sum:$dest_id:$record_id"
 initial_sum=$sum
@@ -102,7 +133,7 @@ initial_record_id=$record_id
 # $HOME と $PATH は端末の起動時に展開する。
 # shellcheck disable=SC2016
 if [ "${1-}" = --path ]; then
-    [ "$managed" = yes ] && [ -x "$dest" ] || fail "$dest がありません。先に ./install.sh を実行してください。"
+    [ "$managed" = yes ] && [ -x "$dest" ] || fail '%s がありません。先に ./install.sh を実行してください。' '%s is missing. Run ./install.sh first.' "$dest"
     shell=${2:-${SHELL:-}}
     if [ -z "$shell" ]; then
         case "$(uname -s)" in
@@ -113,7 +144,7 @@ if [ "${1-}" = --path ]; then
     shell=${shell##*/}
     dir=$prefix/bin
     case "$dir" in *:*|*'
-'*) fail "PATH に指定できないディレクトリです。" ;; esac
+'*) fail 'PATH に指定できないディレクトリです。' 'This directory cannot be added to PATH.' ;; esac
     if [ "$dir" = "$HOME/.local/bin" ]; then
         dir='"$HOME/.local/bin"'
     else
@@ -149,18 +180,18 @@ if [ "${1-}" = --path ]; then
             pattern=$(printf '%s' "$dir" | sed 's/[[*?]/[&]/g')
             line=$(printf 'if ( ":${PATH}:" !~ *:%s:* ) setenv PATH %s:"$PATH"' "$pattern" "$dir")
             ;;
-        *) fail "シェルを指定してください（zsh, bash, sh, dash, ksh, fish, tcsh, csh）。" ;;
+        *) fail 'シェルを指定してください（zsh, bash, sh, dash, ksh, fish, tcsh, csh）。' 'Specify a shell (zsh, bash, sh, dash, ksh, fish, tcsh, csh).' ;;
     esac
     for rc do
         mkdir -p "$(dirname "$rc")"
         if [ -e "$rc" ] || [ -L "$rc" ]; then
-            [ -f "$rc" ] && [ -r "$rc" ] || fail "起動ファイルを確認してください。$rc"
+            [ -f "$rc" ] && [ -r "$rc" ] || fail '起動ファイルを確認してください。%s' 'Check the shell startup file: %s' "$rc"
             grep -Fqx "$line" "$rc" && continue
         fi
         printf '\n# Viloka\n%s\n' "$line" >> "$rc"
-        printf '%s に PATH の設定を追加しました。\n' "$rc"
+        say '%s に PATH の設定を追加しました。' 'Added PATH settings to %s.' "$rc"
     done
-    printf '新しい端末を開くか、SSH でログインし直すと設定が反映されます。\n'
+    say '新しい端末を開くか、SSH でログインし直すと設定が反映されます。' 'Open a new terminal or log in again over SSH to use the new settings.'
     exit 0
 fi
 
@@ -169,8 +200,8 @@ if [ -z "$binary" ]; then
     if [ -f "$root/bin/vl" ]; then
         binary=$root/bin/vl
     else
-        [ -f "$root/Cargo.toml" ] || fail "bin/vl または Cargo.toml が必要です。"
-        command -v cargo >/dev/null || fail "ビルドには Rust と Cargo が必要です。README.md を参照してください。"
+        [ -f "$root/Cargo.toml" ] || fail 'bin/vl または Cargo.toml が必要です。' 'bin/vl or Cargo.toml is required.'
+        command -v cargo >/dev/null || fail 'ビルドには Rust と Cargo が必要です。README.md を参照してください。' 'Building requires Rust and Cargo. See README.md.'
         target=${CARGO_TARGET_DIR:-target}
         case "$target" in /*) ;; *) target=$root/$target ;; esac
         (cd "$root" && cargo build --release --locked --target-dir "$target" --bin vl)
@@ -178,7 +209,7 @@ if [ -z "$binary" ]; then
     fi
 fi
 case "$binary" in /*) ;; *) binary=$PWD/$binary ;; esac
-[ -f "$binary" ] || fail "実行ファイルが見つかりません。$binary"
+[ -f "$binary" ] || fail '実行ファイルが見つかりません。%s' 'Executable not found: %s' "$binary"
 
 # 起動に失敗しても旧版を残す。実行中の vl も上書きせず、同じディレクトリ内で差し替える。
 mkdir -p "$prefix/bin" "$prefix/share/viloka"
@@ -196,13 +227,13 @@ trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 cp "$binary" "$staged"
 chmod 755 "$staged"
-version=$("$staged" --version) || fail "起動できません。OS、CPU と共有ライブラリを確認してください。"
+version=$("$staged" --version) || fail '起動できません。OS、CPU と共有ライブラリを確認してください。' 'Cannot run the executable. Check the OS, CPU and shared libraries.'
 case "$version" in *'
-'*) fail "Viloka のバージョンを確認できません。$binary" ;; esac
+'*) fail 'Viloka のバージョンを確認できません。%s' 'Cannot verify the Viloka version: %s' "$binary" ;; esac
 printf '%s\n' "$version" | LC_ALL=C grep -Eq '^Viloka [0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$' ||
-    fail "Viloka のバージョンを確認できません。$binary"
+    fail 'Viloka のバージョンを確認できません。%s' 'Cannot verify the Viloka version: %s' "$binary"
 if [ -n "${VILOKA_INSTALL_VERSION:-}" ] && [ "$version" != "Viloka $VILOKA_INSTALL_VERSION" ]; then
-    fail "取得した Viloka のバージョンが配布物と一致しません。"
+    fail '取得した Viloka のバージョンが配布物と一致しません。' 'The Viloka version does not match the release.'
 fi
 note=$(mktemp "$prefix/share/viloka/.install.XXXXXXXX")
 sum=$(cksum < "$staged")
@@ -211,18 +242,18 @@ printf 'viloka-v1 %s\n' "$sum" > "$note"
 check_unchanged() {
     check_install
     [ "$managed:$sum:$dest_id:$record_id" = "$initial_state" ] ||
-        fail "導入先が変更されました。$dest"
+        fail '導入先が変更されました。%s' 'The installation destination changed: %s' "$dest"
 }
 check_unchanged
 if [ "$managed" = no ]; then
     # link は既存のファイルやリンクを置き換えない。
-    link "$staged" "$dest" || fail "導入先が変更されました。$dest"
+    link "$staged" "$dest" || fail '導入先が変更されました。%s' 'The installation destination changed: %s' "$dest"
     if ! link "$note" "$record"; then
         if [ ! -L "$dest" ] && [ "$dest" -ef "$staged" ]; then rm "$dest"; fi
-        fail "導入記録を保存できません。$record"
+        fail '導入記録を保存できません。%s' 'Cannot save the installation record: %s' "$record"
     fi
 else
-    link "$dest" "$stage/previous" || fail "旧版を保存できません。$dest"
+    link "$dest" "$stage/previous" || fail '旧版を保存できません。%s' 'Cannot save the previous executable: %s' "$dest"
     backup=$stage/previous
     check_unchanged
     new_id=$(file_id "$staged")
@@ -235,18 +266,18 @@ else
         if [ ! -L "$dest" ] && [ -f "$dest" ] && [ "$(file_id "$dest")" = "$new_id" ]; then
             if mv -f "$backup" "$dest"; then
                 backup=
-                fail "導入記録を保存できなかったため、旧版に戻しました。"
+                fail '導入記録を保存できなかったため、旧版に戻しました。' 'The previous executable was restored because the installation record could not be saved.'
             fi
         fi
         saved_backup=$backup
         backup=
-        fail "旧版を自動復元できません。$saved_backup を確認してください。"
+        fail '旧版を自動復元できません。%s を確認してください。' 'Cannot restore the previous executable automatically. Check %s.' "$saved_backup"
     fi
 fi
-printf '%s を %s に導入しました。\n' "$version" "$dest"
+say '%s を %s に導入しました。' 'Installed %s at %s.' "$version" "$dest"
 if other=$(command -v vl); then
     points_to_dest "$other" ||
-        printf 'PATH に別の vl があります。%s\n' "$other" >&2
+        say 'PATH に別の vl があります。%s' 'Another vl is on PATH: %s' "$other" >&2
 else
-    printf '新しい端末でも vl を使うには ./install.sh --path を実行してください。\n'
+    say '新しい端末でも vl を使うには ./install.sh --path を実行してください。' 'Run ./install.sh --path to use vl in new terminals.'
 fi

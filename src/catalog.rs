@@ -15,6 +15,7 @@ pub(crate) mod headers;
 mod merge;
 mod registry;
 mod regrid;
+pub(crate) mod wind_files;
 pub use align::{align, align_catalog};
 pub(crate) use align::{display_fields, same_grid};
 pub use registry::{open_reference, registered, registered_vars};
@@ -107,12 +108,16 @@ struct Hint {
     standard_name: Option<String>,
 }
 
+type OpenedFile = (PathBuf, Vec<Source>);
+
 #[derive(Default)]
 struct Job {
     // ファイルを開く前にパターンと内部変数名を対応づけておく。
     patterns: Vec<(String, Option<String>)>,
     period: Option<[String; 2]>,
     hints: BTreeMap<String, Hint>,
+    // 登録候補の取得で既に開いたファイルを読み直さない。
+    preloaded: Option<OpenedFile>,
 }
 
 impl Job {
@@ -406,7 +411,7 @@ fn cached(input: &[File], cache: Option<&Path>) -> Vec<CachedFields> {
 }
 
 fn load_checked(
-    job: Job,
+    mut job: Job,
     cache: Option<&Path>,
     mut read: impl FnMut(&Path, CachedFields) -> Result<Vec<Source>>,
     check: &dyn Fn() -> Result<()>,
@@ -420,6 +425,7 @@ fn load_checked(
         .collect();
     let mut candidates = std::collections::BTreeSet::new();
     let files = files(&job, &mut warnings, check)?;
+    let mut preloaded = job.preloaded.take();
     const BATCH: usize = 32;
     let mut batch = Vec::new().into_iter();
     for (i, f) in files.iter().enumerate() {
@@ -428,7 +434,12 @@ fn load_checked(
             batch = cached(&files[i..files.len().min(i + BATCH)], cache).into_iter();
         }
         let path = f.path.display();
-        let input = match read(&f.path, batch.next().flatten()) {
+        let cached = batch.next().flatten();
+        let input = match if preloaded.as_ref().is_some_and(|(p, _)| *p == f.path) {
+            Ok(preloaded.take().unwrap().1)
+        } else {
+            read(&f.path, cached)
+        } {
             Ok(fields) if !fields.is_empty() => fields,
             Ok(_) => {
                 warnings.push(format!("{path}: 描画できる物理量がありません。"));
@@ -514,6 +525,30 @@ pub(crate) fn compatible_except_levels(a: &Meta, b: &Meta) -> bool {
         && a.z_down == b.z_down
         && a.times == b.times
         && a.calendar == b.calendar
+}
+
+/// 地上量は高さが単独の座標、変数名、説明文のいずれかに記録される。
+pub(crate) fn surface_height(m: &Meta) -> Option<f64> {
+    if let [h] = m.levels.as_slice()
+        && !m.z_down
+        && crate::units::canonical(&m.z_unit) == Some("m")
+        && !m.variant.contains("Below")
+        && matches!(*h, 2. | 10.)
+    {
+        return Some(*h);
+    }
+    if !m.levels.is_empty() {
+        return None;
+    }
+    match m.name.rsplit('/').next()?.to_ascii_lowercase().as_str() {
+        "2t" | "2d" | "2q" | "t2m" | "d2m" | "q2m" | "rh2m" => Some(2.),
+        _ => height_alias(m),
+    }
+}
+pub(crate) fn surface_pair(a: &Meta, b: &Meta) -> bool {
+    [a, b]
+        .iter()
+        .all(|m| matches!(surface_height(m), Some(2. | 10.)))
 }
 
 fn height_alias(m: &Meta) -> Option<f64> {

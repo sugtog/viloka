@@ -3,6 +3,7 @@ use super::*;
 use crate::tty::RowHint;
 use std::ops::Range;
 mod details;
+mod formula;
 
 const HEAD: f64 = 52.;
 const PAD: f64 = 10.;
@@ -280,6 +281,9 @@ impl Paint<'_> {
             .min(16. + (self.width - self.height).max(0.) * 0.4)
             .clamp(16., 144.)
             .round();
+        if p.formula {
+            return self.formula(p, [x, y, w]);
+        }
         let track_height = if self.width < self.height { 34. } else { 40. };
         let header = HEAD
             + if timeline.is_some() {
