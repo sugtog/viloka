@@ -419,6 +419,11 @@ pub fn dispatch(args: &[String]) -> Result<bool> {
     Ok(true)
 }
 
+/// Remove the SSH display configuration belonging to this installation.
+pub fn uninstall(dry_run: bool) -> Result<()> {
+    setup::uninstall(dry_run)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

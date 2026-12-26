@@ -524,6 +524,208 @@ fn activate(
     Ok(())
 }
 
+// 登録時に生成した内容と一致するブロックだけを取り除く。
+const EDITED: &str = "vl の SSH 設定が編集されています。手元で対象範囲を確認してください";
+
+fn without_display_blocks(config: &str, display: &Path) -> Result<(String, usize)> {
+    let has_marker = |s: &str| {
+        s.lines()
+            .any(|line| line.starts_with("# >>> vl ssh ") || line.starts_with("# <<< vl ssh "))
+    };
+    let mut rest = config;
+    let mut result = String::new();
+    let mut count = 0;
+    while let Some(start) = rest.find("\n# >>> vl ssh ") {
+        ensure!(!has_marker(&rest[..start]), EDITED);
+        result.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let header = rest
+            .strip_prefix("\n# >>> vl ssh ")
+            .and_then(|s| s.split_once('\n'))
+            .map(|(header, _)| header)
+            .context(EDITED)?;
+        let (host, _) = header
+            .split_once(' ')
+            .filter(|(host, _)| valid_name(host))
+            .context(EDITED)?;
+        let (old, id) = registered(rest, host)?.context("vl の SSH 設定の終端が見つかりません")?;
+        let user = old
+            .lines()
+            .nth(2)
+            .and_then(|s| s.strip_prefix(&format!("Match originalhost {host} user ")))
+            .and_then(|s| s.strip_suffix(" sessiontype shell"))
+            .context(EDITED)?;
+        let (remote, local) = old
+            .lines()
+            .nth(4)
+            .and_then(|s| s.strip_prefix("    RemoteForward \""))
+            .and_then(|s| s.strip_suffix('"'))
+            .and_then(|s| s.split_once("\" \""))
+            .context(EDITED)?;
+        let remote = Path::new(remote);
+        ensure!(
+            remote
+                .file_name()
+                .is_some_and(|name| name == format!("in-{id}").as_str()),
+            EDITED
+        );
+        let info = HostInfo {
+            dir: remote.parent().context("保存先がありません")?.into(),
+            user: user.into(),
+        };
+        let local = Path::new(local);
+        ensure!(old == block(host, id, &info, local)?, EDITED);
+        if local == display {
+            count += 1;
+        } else {
+            result.push_str(old);
+        }
+        rest = &rest[old.len()..];
+    }
+    ensure!(!has_marker(rest), EDITED);
+    result.push_str(rest);
+    Ok((result, count))
+}
+
+#[derive(Default)]
+struct Removed {
+    service: Option<PathBuf>,
+    config: Option<PathBuf>,
+    preserved: Option<PathBuf>,
+}
+
+fn uninstall_at(
+    home: &Path,
+    exe: &Path,
+    dry_run: bool,
+    stop: impl FnOnce(&Path) -> Result<()>,
+) -> Result<Removed> {
+    let exe = exe
+        .to_str()
+        .context("vl の実行パスが UTF-8 ではありません")?;
+    let (service_path, expected) = service(home, exe);
+    let before = match fs::symlink_metadata(&service_path) {
+        Ok(meta) if meta.is_file() && meta.uid() == unsafe { libc::geteuid() } => {
+            fs::read_to_string(&service_path)?
+        }
+        Ok(_) => {
+            return Ok(Removed {
+                preserved: Some(service_path),
+                ..Default::default()
+            });
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            // サービス定義がなければ、別の PREFIX の登録かどうかは判別できない。
+            let config = home.join(".ssh/config");
+            let mut removed = Removed::default();
+            if config.is_file()
+                && fs::read_to_string(&config).is_ok_and(|s| s.contains("# >>> vl ssh "))
+            {
+                removed.preserved = Some(config);
+            }
+            return Ok(removed);
+        }
+        Err(e) => return Err(e.into()),
+    };
+    if before != expected {
+        return Ok(Removed {
+            preserved: Some(service_path),
+            ..Default::default()
+        });
+    }
+    let config = home.join(".ssh/config");
+    let display = home.join(".cache/viloka/ssh/display");
+    let original = match fs::symlink_metadata(&config) {
+        Ok(meta) if meta.is_file() && meta.uid() == unsafe { libc::geteuid() } => {
+            fs::read_to_string(&config)?
+        }
+        Ok(_) => {
+            // 通常のシンボリックリンクには触れない。登録があれば手動で確認してもらう。
+            ensure!(
+                !config.is_file()
+                    || !fs::read_to_string(&config).is_ok_and(|s| s.contains("# >>> vl ssh ")),
+                "SSH 設定を変更できません。登録を手動で確認してください。{}",
+                config.display()
+            );
+            String::new()
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e.into()),
+    };
+    let (updated, count) = without_display_blocks(&original, &display)?;
+    let removed = Removed {
+        service: Some(service_path.clone()),
+        config: (count > 0).then_some(config.clone()),
+        preserved: None,
+    };
+    if dry_run {
+        return Ok(removed);
+    }
+    ensure!(
+        previous(&service_path)? == before,
+        "待受の設定が変わりました"
+    );
+    if count > 0 {
+        replace(&config, &original, &updated)?;
+    }
+    // 待受の解除に失敗したら SSH 登録を戻す。並行した手編集は上書きしない。
+    let result = (|| -> Result<()> {
+        ensure!(
+            previous(&service_path)? == before,
+            "待受の設定が変わりました"
+        );
+        stop(&service_path)?;
+        ensure!(
+            previous(&service_path)? == before,
+            "待受の設定が変わりました"
+        );
+        fs::remove_file(&service_path)?;
+        Ok(())
+    })();
+    if let Err(e) = result {
+        if count > 0 {
+            replace(&config, &updated, &original)?;
+        }
+        return Err(e);
+    }
+    remove_stale(&display)?;
+    Ok(removed)
+}
+
+pub(super) fn uninstall(dry_run: bool) -> Result<()> {
+    let removed = uninstall_at(&home()?, &env::current_exe()?, dry_run, |path| {
+        service_action(path, false)
+    })?;
+    if let Some(path) = removed.service {
+        println!(
+            "{}",
+            localized(&format!(
+                "{} の Viloka 表示サービスを解除します。",
+                path.display()
+            ))
+        );
+    }
+    if let Some(path) = removed.config {
+        println!(
+            "{}",
+            localized(&format!(
+                "{} から Viloka の SSH 設定を解除します。",
+                path.display()
+            ))
+        );
+    }
+    if let Some(path) = removed.preserved {
+        eprintln!(
+            "{}",
+            localized(&format!(
+                "{} はこの Viloka の管理下と確認できないため変更しません。",
+                path.display()
+            ))
+        );
+    }
+    Ok(())
+}
+
 pub(super) fn run(args: &[String]) -> Result<()> {
     if args.is_empty() || args.iter().any(|s| matches!(s.as_str(), "--help" | "-h")) {
         println!("{}", localized(HELP));
@@ -678,6 +880,93 @@ mod tests {
         assert!(registered(&first.replace("# <<< vl ssh sky", ""), "sky").is_err());
         assert!(stanza("bad\nHost *").is_err());
         assert!(path_text(Path::new("/remote/dir\nHost bad")).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn uninstall_removes_only_this_display_and_preserves_other_settings() -> Result<()> {
+        // TMPDIR の長さにかかわらず Unix ソケットの 103 バイトの制約を満たす。
+        let dir = tempfile::tempdir_in("/tmp")?;
+        let home = dir.path();
+        let exe = home.join("bin/vl");
+        let (unit, contents) = service(home, exe.to_str().unwrap());
+        let config = home.join(".ssh/config");
+        let display = home.join(".cache/viloka/ssh/display");
+        let info = HostInfo {
+            dir: "/remote/.cache/viloka/ssh".into(),
+            user: "tester".into(),
+        };
+        let other = block("other", ID, &info, Path::new("/other/display"))?;
+        let original = format!(
+            "Host jump\n  User test\n{}{}{}",
+            block("sky", ID, &info, &display)?,
+            other,
+            block("sea", ID, &info, &display)?
+        );
+        fs::create_dir_all(config.parent().unwrap())?;
+        fs::create_dir_all(unit.parent().unwrap())?;
+        fs::write(&config, &original)?;
+        fs::write(&unit, &contents)?;
+
+        uninstall_at(home, &exe, true, |_| panic!("dry run stopped a service"))?;
+        assert_eq!(fs::read_to_string(&config)?, original);
+        assert_eq!(fs::read_to_string(&unit)?, contents);
+
+        assert!(uninstall_at(home, &exe, false, |_| bail!("cannot stop")).is_err());
+        assert_eq!(fs::read_to_string(&config)?, original);
+        assert_eq!(fs::read_to_string(&unit)?, contents);
+        let mut stopped = false;
+        uninstall_at(home, &exe, false, |path| {
+            assert_eq!(path, unit);
+            stopped = true;
+            Ok(())
+        })?;
+        assert!(stopped);
+        assert!(!unit.exists());
+        assert_eq!(
+            fs::read_to_string(config)?,
+            format!("Host jump\n  User test\n{other}")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn uninstall_leaves_edited_blocks_foreign_services_and_ordinary_links() -> Result<()> {
+        // TMPDIR の長さにかかわらず Unix ソケットの 103 バイトの制約を満たす。
+        let dir = tempfile::tempdir_in("/tmp")?;
+        let home = dir.path();
+        let exe = home.join("bin/vl");
+        let (unit, contents) = service(home, exe.to_str().unwrap());
+        let config = home.join(".ssh/config");
+        let display = home.join(".cache/viloka/ssh/display");
+        let info = HostInfo {
+            dir: "/remote/.cache/viloka/ssh".into(),
+            user: "tester".into(),
+        };
+        fs::create_dir_all(config.parent().unwrap())?;
+        fs::create_dir_all(unit.parent().unwrap())?;
+        let edited = block("sky", ID, &info, &display)?.replace("RequestTTY yes", "RequestTTY no");
+        fs::write(&config, &edited)?;
+        let orphan = uninstall_at(home, &exe, false, |_| panic!("stopped a missing service"))?;
+        assert_eq!(orphan.preserved.as_ref(), Some(&config));
+        fs::write(&unit, "another service")?;
+        uninstall_at(home, &exe, false, |_| panic!("stopped a foreign service"))?;
+        assert_eq!(fs::read_to_string(&unit)?, "another service");
+        assert_eq!(fs::read_to_string(&config)?, edited);
+
+        fs::write(&unit, &contents)?;
+        assert!(uninstall_at(home, &exe, false, |_| panic!("stopped with edited block")).is_err());
+        assert_eq!(fs::read_to_string(&config)?, edited);
+        assert_eq!(fs::read_to_string(&unit)?, contents);
+
+        fs::remove_file(&config)?;
+        let target = home.join("ordinary-config");
+        fs::write(&target, "Host jump\n  User test\n")?;
+        std::os::unix::fs::symlink(&target, &config)?;
+        uninstall_at(home, &exe, false, |_| Ok(()))?;
+        assert!(fs::symlink_metadata(&config)?.is_symlink());
+        assert_eq!(fs::read_to_string(target)?, "Host jump\n  User test\n");
+        assert!(!unit.exists());
         Ok(())
     }
 

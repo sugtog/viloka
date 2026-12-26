@@ -24,7 +24,8 @@ usage() {
 ./install.sh                 導入・更新（bin/vl がなければソースからビルド）
 ./install.sh --binary FILE   指定した実行ファイルを使って導入・更新
 ./install.sh --path [SHELL]  導入先をシェルの起動時に PATH に追加（既定は $SHELL）
-./install.sh --uninstall     このスクリプトで導入した vl を削除
+vl uninstall                 この端末の Viloka と SSH 自動表示の設定を削除
+./install.sh --uninstall     実行ファイルと導入記録だけを削除
 
 導入先は $PREFIX/bin/vl。PREFIX の既定値は $HOME/.local です。
 EOF
@@ -33,7 +34,8 @@ EOF
 ./install.sh                 Install or update (build from source if bin/vl is missing)
 ./install.sh --binary FILE   Install or update using the specified executable
 ./install.sh --path [SHELL]  Add the install directory to PATH at shell startup (default: $SHELL)
-./install.sh --uninstall     Remove vl installed by this script
+vl uninstall                 Remove Viloka and its local SSH display setup
+./install.sh --uninstall     Remove only the executable and its installation record
 
 The destination is $PREFIX/bin/vl. PREFIX defaults to $HOME/.local.
 EOF

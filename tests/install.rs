@@ -478,3 +478,84 @@ echo '{"tag_name":"v999.0.0","draft":false,"prerelease":false,"assets":[]}'
     assert!(!vl.exists());
     Ok(())
 }
+
+#[test]
+fn uninstall_is_offline_and_retains_user_data() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = dir.path();
+    let settings = home.join(".config/viloka/data.toml");
+    fs::create_dir_all(settings.parent().unwrap())?;
+    fs::write(&settings, "[datasets.example]\n")?;
+    let profile = home.join(".bashrc");
+    let existing = "export MY_TOOL=1\n";
+    fs::write(&profile, existing)?;
+    assert!(install(home, &["--binary", env!("CARGO_BIN_EXE_vl")])?);
+    assert!(install(home, &["--path"])?);
+    let marked = fs::read_to_string(&profile)?;
+    assert!(marked.contains("# Viloka\n"));
+    let exe = home.join(".local/bin/vl");
+    let record = home.join(".local/share/viloka/install.cksum");
+    let receipt = fs::read(&record)?;
+    for tool in ["curl", "ssh", "launchctl", "systemctl"] {
+        executable(
+            &home.join(tool),
+            "#!/bin/sh\ntouch \"$HOME/unexpected\"\nexit 1\n",
+        )?;
+    }
+    let call = |args: &[&str]| isolated(exe.to_str().unwrap(), home).args(args).output();
+    for flags in [&["uninstall", "-h"][..], &["uninstall", "--dry-run"]] {
+        let result = call(flags)?;
+        assert!(result.status.success());
+        assert!(!String::from_utf8(result.stdout)?.contains("Uninstalled"));
+        assert!(exe.exists());
+        assert_eq!(fs::read(&record)?, receipt);
+        assert_eq!(fs::read_to_string(&profile)?, marked);
+    }
+    assert!(!call(&["uninstall", "--invalid"])?.status.success());
+    fs::write(&record, "not this install")?;
+    assert!(!call(&["uninstall"])?.status.success());
+    assert!(exe.exists());
+    assert_eq!(fs::read_to_string(&profile)?, marked);
+    fs::write(&record, receipt)?;
+    let result = call(&["uninstall"])?;
+    assert!(result.status.success(), "{:?}", result);
+    assert!(String::from_utf8(result.stdout)?.contains("アンインストールしました"));
+    assert!(!exe.exists() && !record.exists() && !home.join("unexpected").exists());
+    assert_eq!(fs::read_to_string(profile)?, existing);
+    assert_eq!(fs::read_to_string(settings)?, "[datasets.example]\n");
+    Ok(())
+}
+
+#[test]
+fn uninstall_uses_running_prefix_and_leaves_shared_path_alone() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = dir.path().canonicalize()?;
+    let prefix = home.join("custom install");
+    let vl = prefix.join("bin/vl");
+    for args in [
+        &["--binary", env!("CARGO_BIN_EXE_vl")][..],
+        &["--path", "zsh"],
+    ] {
+        assert!(
+            isolated("./install.sh", &home)
+                .env("PREFIX", &prefix)
+                .args(args)
+                .status()?
+                .success()
+        );
+    }
+    let path = home.join(".zshrc");
+    let before = fs::read(&path)?;
+    let other = prefix.join("bin/another");
+    executable(&other, "#!/bin/sh\nexit 0\n")?;
+    let output = isolated(vl.to_str().unwrap(), &home)
+        .env_remove("LC_ALL")
+        .env("PREFIX", home.join("elsewhere"))
+        .arg("uninstall")
+        .output()?;
+    assert!(output.status.success());
+    assert!(String::from_utf8(output.stdout)?.contains("Uninstalled Viloka"));
+    assert!(!vl.exists() && other.exists());
+    assert_eq!(fs::read(path)?, before);
+    Ok(())
+}

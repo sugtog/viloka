@@ -7,6 +7,7 @@ use viloka::{
     service, ssh,
 };
 
+mod installation;
 mod update;
 
 fn main() -> ExitCode {
@@ -30,7 +31,7 @@ fn launch(args: Vec<String>, code: &mut u8) -> Result<()> {
         let base = cfg.index_base;
         let end = base + 7;
         println!(
-            "vl PATH...\nvl -d [VAR,...] DATASET\nvl -g era5 [VAR,...] [all|final|TIME|START..END]\n\n  vl t.nc\n  vl 'era5_{{u,v,t}}_*.nc'\n  vl -d era5\n  vl -d t era5\n  vl -g era5\n  vl -g era5 q,u,v all\n  vl -g era5 q,u,v 2022-12-31T00:00Z..2023-01-01T00:00Z\n  vl host:/data/t.nc\n  vl host: -d era5\n  vl update [--dry-run]\n  vl setup HOST [--remove] [--dry-run]\n  vl attach HOST\n"
+            "vl PATH...\nvl -d [VAR,...] DATASET\nvl -g era5 [VAR,...] [all|final|TIME|START..END]\n\n  vl t.nc\n  vl 'era5_{{u,v,t}}_*.nc'\n  vl -d era5\n  vl -d t era5\n  vl -g era5\n  vl -g era5 q,u,v all\n  vl -g era5 q,u,v 2022-12-31T00:00Z..2023-01-01T00:00Z\n  vl host:/data/t.nc\n  vl host: -d era5\n  vl update [--dry-run]\n  vl uninstall [--dry-run]\n  vl setup HOST [--remove] [--dry-run]\n  vl attach HOST\n"
         );
         if cfg.english() {
             println!(
@@ -97,19 +98,26 @@ fn launch(args: Vec<String>, code: &mut u8) -> Result<()> {
         println!("Viloka {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
-    if name == "update" {
+    if matches!(name, "update" | "uninstall") {
         *code = 2;
         let dry_run = match &args[1..] {
             [] => false,
             [flag] if flag == "--dry-run" => true,
             [flag] if flag == "--help" || flag == "-h" => {
-                println!("vl update [--dry-run]");
+                println!("vl {name} [--dry-run]");
+                if name == "uninstall" {
+                    installation::help();
+                }
                 return Ok(());
             }
-            _ => anyhow::bail!("vl update [--dry-run]"),
+            _ => anyhow::bail!("vl {name} [--dry-run]"),
         };
         *code = 1;
-        return update::run(dry_run);
+        return if name == "uninstall" {
+            installation::uninstall(dry_run)
+        } else {
+            update::run(dry_run)
+        };
     }
     if args.len() == 1 && name == "__point" {
         return viloka::engine::point_worker();

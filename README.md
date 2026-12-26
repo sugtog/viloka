@@ -2,32 +2,46 @@
 
 [日本語](README.ja.md)
 
-**Viloka** (pronounced *vee-LOH-kah*) is a fast, lightweight NetCDF viewer for macOS and Linux. It also reads GRIB1, GRIB2 and GrADS binary grids. Use it to explore gridded weather, climate and ocean data locally or **over SSH**.
+**Viloka** (pronounced *vee-LOH-kah*) is a fast, lightweight NetCDF and GRIB viewer for macOS and Linux. Use it for a **quick look at gridded weather, climate and ocean data** in your own files, including GrADS binary grids.
 
-Viloka reads remote files and runs calculations on the server. It sends the data needed for the plot to an interactive window on your laptop. You can start exploring without copying the dataset first or setting up X11 forwarding.
+A temperature map shows where it's warm. To see where it's unusually warm for the time of year, open a record covering the reference period and type `anomaly`. You can also filter a time series, plot a horizontal gradient or calculate moisture advection. Check these fields in the same window before deciding what to analyze in depth.
 
-For a quick look at ERA5, overlay wind vectors on a specific humidity map, switch to a vertical cross section or plot anomalies relative to the 1991–2020 climatology. You can use the GUI, keyboard shortcuts and Unix-style commands in the same session.
+Open files locally or **over SSH**. The server reads remote files, runs the calculations and sends plotting data to your laptop. Use the GUI, keyboard shortcuts and Unix-style commands without copying the dataset first or setting up X11 forwarding.
+
+**No files of your own?** [Try ERA5 directly from Google Cloud](#try-viloka-without-local-data). The demo shows another workflow using daily ERA5 files on an SSH server. Loading and calculation times are shortened.
 
 [Install](#install-viloka-on-macos-or-linux) · [SSH](#open-remote-files-over-ssh) · [Data sources](#open-netcdf-grib-and-grads-files) · [Plot examples](#maps-vertical-cross-sections-and-time-series) · [Calculations](#climatology-anomalies-and-other-calculations) · [Commands and shortcuts](#commands-and-shortcuts)
 
-![Open ERA5 over SSH, overlay wind vectors on specific humidity, integrate humidity vertically, plot anomalies, filter and save a Hovmöller diagram, then inspect a time series.](assets/demo/en.gif)
+![Open daily ERA5 files over SSH, overlay wind on specific humidity, plot a vertical integral and anomalies, then switch from the map to a Hovmöller diagram, filter it, save it and inspect a time series.](assets/demo/en.gif)
 
 ## Features
 
 - **Choose any two available axes.** Combine longitude, latitude, time and vertical level to draw a map, a vertical cross section or a Hovmöller diagram. Drag to zoom, or Shift-click a point on the map for its time series.
-- **Calculate a field in one step.** With specific humidity on pressure levels, `integral lev 1000..500` maps the mass of water vapor per unit area between 1000 and 500 hPa in kg m⁻². You can also combine variables from separate files without writing an intermediate file.
+- **Calculate a field in one step.** Use `gradient mag` to locate sharp temperature contrasts. With matching winds loaded, `advection horizontal u v` maps horizontal advection of the selected field. For specific humidity, `integral lev 1000..500` maps the water vapor content of the 1000–500 hPa layer in kg m⁻². You can combine variables from separate files without saving intermediate results.
 - **Switch between mouse and keyboard.** To plot a departure from climatology, choose **Analysis → Anomaly**, press **Ctrl+A** or type `anomaly`. Enter commands in the plot window or at the terminal's `vl>` prompt.
 - **Control the color scale.** Viloka chooses a colormap for the variable and sets the range and interval from the data. Anomalies use a diverging scale centered on zero. Change the palette, set your own limits and interval, or let the scale follow the region as you zoom.
 
 ### Viloka, Panoply, Ncview or GrADS?
 
-Use Viloka to inspect raw and derived fields on a server without writing a script. For a wider choice of projections, a simple X11 viewer or a full scripting language, consider the alternatives below.
+Viloka is especially useful for checking a derived field on a remote server. GrADS stands out for scripted analyses, Panoply for map projections and remote catalogs, and Ncview for stepping through NetCDF files in X11.
 
-| Task | Viloka | Other tools |
-|---|---|---|
-| Map remote data | Open a file by its SSH path and adjust the colors or projection in the local window. | [Panoply](https://www.giss.nasa.gov/tools/panoply/) browses THREDDS and OPeNDAP catalogs and offers over 200 map projections. |
-| Follow changes in time | Step through maps, plot a point time series or filter a longitude–time section. | [Ncview](https://cirrus.ucsd.edu/ncview/) plays sequences of NetCDF slices and lets you inspect values along different dimensions under X11. |
-| Work with derived fields | Enter a formula or build it in the GUI to inspect the result immediately. | [GrADS](https://github.com/j-m-adams/GrADS) supports interactive expressions and scripts for repeatable, multistep analysis of gridded and station data. |
+**◎** a particular strength · **○** supported · **△** limited · **—** no equivalent feature identified in the linked documentation
+
+| Feature | Viloka | [GrADS](https://github.com/j-m-adams/GrADS) | [Panoply](https://www.giss.nasa.gov/tools/panoply/) | [Ncview](https://cirrus.ucsd.edu/ncview/) |
+|---|:---:|:---:|:---:|:---:|
+| Browse NetCDF time steps | ◎ | ○ | ○ | ◎ |
+| Read [GRIB files](#open-netcdf-grib-and-grads-files) | ○ | ○ | ○ | — |
+| Point-and-click plotting | ◎ | △ | ◎ | ◎ |
+| Interactive plotting commands | ◎ | ◎ | — | — |
+| Vertical and time sections | ◎ | ○ | ○ | ○ |
+| Wind vectors | ○ | ◎ | ○ | — |
+| Calculate derived fields | ◎ | ◎ | △ | — |
+| Map projections | ○ (9) | ○ | ◎ (200+) | — |
+| Scripted workflows | △ | ◎ | — | — |
+| Built-in SSH display without X11 forwarding | ◎ | — | — | — |
+| Direct access to public ERA5 on Google Cloud | ◎ | — | — | — |
+
+These qualitative ratings reflect common workflows. Viloka supports command chains and batch export. GrADS has a scripting language with loops and conditionals. Panoply can combine two arrays to show a difference, an average or a [vector plot](https://help.marine.copernicus.eu/en/articles/5425471-how-to-explore-copernicus-marine-products-with-panoply).
 
 ## Install Viloka on macOS or Linux
 
@@ -45,9 +59,19 @@ Viloka requires Cairo and FreeType to start. The machine reading the files also 
 
 The installer and Viloka check `LC_ALL`, `LC_MESSAGES` and `LANG` in that order. They use Japanese if the first nonempty value identifies a Japanese locale. They use English otherwise, including when the locale is unset or unrecognized. In Viloka, `language ja` and `language en` override this choice.
 
+### Try Viloka without local data
+
+Run this in a terminal with an internet connection to plot air temperature from the public [ARCO-ERA5 dataset](https://github.com/google-research/arco-era5) on Google Cloud. No local data file, dataset registration or Google Cloud account is required.
+
+```sh
+vl -g era5 t
+```
+
+Once the map appears, enter `lev 850` in the window to view the 850 hPa level. Then enter `gradient mag` to map the magnitude of the horizontal temperature gradient in K m⁻¹. Use `analysis off` to return to temperature.
+
 ## Open remote files over SSH
 
-Choose either workflow below. Replace `lab` with your SSH host or alias and the example paths with files on that server.
+Choose either workflow below. Replace `lab` with your SSH host or alias and the example paths with your files. The examples use ERA5, but the same commands work with other datasets on supported grids. Use the variable names in your files.
 
 ### Open a server file from your laptop
 
@@ -73,7 +97,7 @@ cd /data/era5
 vl q.nc u.nc v.nc
 ```
 
-### Plot ERA5 humidity and wind
+### Overlay wind on a humidity map
 
 Both workflows above open specific humidity (`q`) and the eastward and northward wind components (`u`, `v`) on pressure levels. Keep the connection open. Type commands in the plot window or at the `vl>` prompt and press **Enter**.
 
@@ -102,9 +126,9 @@ Viloka reads NetCDF files, GRIB1 and GRIB2 messages, and GrADS grid files (open 
 | Public ERA5 pressure-level data on Google Cloud | `vl -g era5` for the latest 24 finalized hours, or `vl -g era5 t 2022-12-31T00:00Z..2023-01-01T00:00Z` |
 | Dataset or cloud access through a server | `vl lab: -d q,u,v era5` or `vl lab: -g era5 t 2022-12-31T00:00Z` |
 
-### Explore public ERA5 data
+### Choose variables and times in public ERA5
 
-`vl -g era5` lets you choose from 11 variables in the public ARCO-ERA5 dataset. These hourly fields cover 37 pressure levels on a 0.25° grid. To open specific humidity and wind directly, run `vl -g era5 q,u,v`.
+The built-in Google Cloud source is specific to ERA5. Run `vl -g era5` to choose from 11 hourly variables on 37 pressure levels at 0.25° resolution, or `vl -g era5 q,u,v` to open specific humidity and wind. Viloka fetches the data it needs as you explore.
 
 Use `final` for the finalized record or `all` to include provisional data. You can also name fields with `--vars` (or `--var`, `--field`) and specify `--time TIME` or `--range START END`.
 
@@ -149,14 +173,18 @@ Use `transpose` to swap axes, `log` for a logarithmic vertical axis, `reverse` t
 
 Shift-click a point on a map for its time series at the current level. To specify the point and level, enter `ts 135E 35N 850` for 135°E, 35°N and 850 hPa. For an area mean, type `ts area` and drag a rectangle, or enter `ts 120E..150E 5S..5N 850`.
 
-### Filter and save an ERA5 Hovmöller diagram
+### Turn a map into a Hovmöller diagram
 
-To follow the demo, open daily mean ERA5 specific humidity on pressure levels from 7 March 2017 through 25 December 2018. The commands below plot 850 hPa humidity averaged over 5°S–5°N from 30°E to 210°E. A Lanczos bandpass filter isolates variations with periods of 20–100 days.
+Start with a map of daily mean specific humidity on pressure levels. This example needs data from 7 March 2017 through 25 December 2018. In the demo, **Ctrl+A** switches from anomalies back to specific humidity. If wind vectors are still visible, enter `wind off`.
 
-On the time axis, `time` limits the **display** to January–February 2018. It leaves 300 days of data on either side for the filter. Using `period` here would trim the input itself.
+Enter the commands below in the plot window. The `axes` command turns the map into a longitude–time section at 850 hPa, averaging over 5°S–5°N at each longitude from 30°E to 210°E.
+
+Here `period` selects the input for the 20–100 day Lanczos bandpass filter. Once time is a plot axis, `time` narrows the **display** to January–February 2018 while retaining 300 days of data on each side for the filter.
 
 ```text
-lon 30 210; axes lon time 5S..5N 850
+period 2017-03-07 2018-12-25
+lon 30 210
+axes lon time 5S..5N 850
 time 2018-01 2018-02
 filter time lanczos bandpass 20d 100d
 save hov.png
@@ -280,7 +308,13 @@ Use these keys when the command line is empty.
 
 Run `vl update` on your laptop and on each server. Use `vl update --dry-run` to preview the update.
 
-To uninstall, first remove each automatic display entry with `vl setup lab --remove` on the laptop. Extract a [release archive](https://github.com/sugtog/viloka/releases/latest) and run `./install.sh --uninstall` in the extracted directory.
+To remove a copy installed by the Viloka installer, run this in a terminal on that machine.
+
+```sh
+vl uninstall
+```
+
+This removes the installed command and its local SSH display setup. It keeps your settings, dataset registrations and data files. It removes the installer's PATH entry only if the entry is unchanged and the directory isn't shared with other tools. Preview the changes with `vl uninstall --dry-run`.
 
 ## License and credits
 

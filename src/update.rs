@@ -1,9 +1,10 @@
 //! 実行中の vl と同じ導入先だけを更新する。SSH 先への転送や設定変更は行わない。
+use crate::installation::{Installation, checksum, record_for};
 use anyhow::{Context, Result, ensure};
 use semver::Version;
 use serde::Deserialize;
 use std::{
-    fs::{self, File, TryLockError},
+    fs::{self, File},
     io::Write,
     os::unix::fs::PermissionsExt,
     path::Path,
@@ -13,7 +14,6 @@ use std::{
 const LATEST: &str = "https://api.github.com/repos/sugtog/viloka/releases/latest";
 const DOWNLOAD: &str = "https://github.com/sugtog/viloka/releases/download";
 const UNSUPPORTED: &str = "この環境に対応する配布版がありません";
-const UNMANAGED: &str = "install.sh で導入した Viloka だけを更新できます";
 
 #[derive(Deserialize)]
 struct Release {
@@ -121,25 +121,6 @@ fn latest() -> Result<Release> {
     Ok(serde_json::from_slice(&out.stdout)?)
 }
 
-fn checksum(tool: &str, args: &[&str], file: &Path) -> Result<String> {
-    let out = Command::new(tool)
-        .args(args)
-        .stdin(File::open(file)?)
-        .output()
-        .context(tool.to_owned())?;
-    ensure!(
-        out.status.success(),
-        "{tool}: {}",
-        String::from_utf8_lossy(&out.stderr).trim()
-    );
-    Ok(String::from_utf8(out.stdout)?.trim_end().to_owned())
-}
-
-fn record_for(file: &Path) -> Result<String> {
-    // install.sh と同じ導入記録。手動で置き換えた同名コマンドは上書きしない。
-    Ok(format!("viloka-v1 {}\n", checksum("cksum", &[], file)?))
-}
-
 fn fetch(asset: &Asset, version: &Version, dir: &Path) -> Result<()> {
     let archive = dir.join("download.tar.gz");
     let url = format!("{DOWNLOAD}/v{version}/{}", asset.name);
@@ -189,46 +170,24 @@ fn fetch(asset: &Asset, version: &Version, dir: &Path) -> Result<()> {
 }
 
 fn install(asset: &Asset, version: &Version) -> Result<()> {
-    let exe = std::env::current_exe()?;
-    let bin = exe.parent().context(UNMANAGED)?;
-    ensure!(
-        exe.ends_with("bin/vl") && exe.symlink_metadata()?.is_file(),
-        UNMANAGED
-    );
-    let share = bin.parent().context(UNMANAGED)?.join("share/viloka");
-    let record = share.join("install.cksum");
-    ensure!(
-        record.symlink_metadata().is_ok_and(|m| m.is_file()),
-        UNMANAGED
-    );
-    // NFS でも排他ロックを取得できるように書き込み可能な状態で開く。
-    let lock = File::options().read(true).write(true).open(&record)?;
-    match lock.try_lock() {
-        Ok(()) => (),
-        Err(TryLockError::WouldBlock) => anyhow::bail!("ほかの更新が実行中です"),
-        Err(TryLockError::Error(e)) => return Err(e.into()),
-    }
-    let original = fs::read_to_string(&record)?;
-    ensure!(record_for(&exe)? == original, UNMANAGED);
+    let installation = Installation::lock()?;
+    let exe = &installation.exe;
+    let record = &installation.receipt;
+    let bin = exe.parent().unwrap();
+    let share = record.parent().unwrap();
     let stage = tempfile::Builder::new()
         .prefix(".viloka-update-")
         .tempdir_in(bin)?;
     fetch(asset, version, stage.path())?;
     let new = stage.path().join("vl");
-    let mut receipt = tempfile::NamedTempFile::new_in(&share)?;
+    let mut receipt = tempfile::NamedTempFile::new_in(share)?;
     receipt.write_all(record_for(&new)?.as_bytes())?;
-    ensure!(
-        exe.symlink_metadata()?.is_file()
-            && record.symlink_metadata()?.is_file()
-            && record_for(&exe)? == original
-            && fs::read_to_string(&record)? == original,
-        "更新中に導入先のファイルが変更されました"
-    );
+    installation.verify()?;
     let backup = stage.path().join("previous");
-    fs::hard_link(&exe, &backup)?;
-    fs::rename(new, &exe)?;
-    if let Err(e) = receipt.persist(&record) {
-        fs::rename(backup, &exe)?;
+    fs::hard_link(exe, &backup)?;
+    fs::rename(new, exe)?;
+    if let Err(e) = receipt.persist(record) {
+        fs::rename(backup, exe)?;
         return Err(e.error.into());
     }
     Ok(())

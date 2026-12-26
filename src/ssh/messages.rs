@@ -46,6 +46,10 @@ pub(crate) const MESSAGES: &[(&str, &str)] = &[
     ("サービスの登録元を確認できません", "Cannot verify the service definition's source"),
     ("vl の待受の確認に失敗しました。", "Cannot inspect the vl display service."),
     ("vl のユーザーサービスの確認に失敗しました。", "Cannot inspect the vl user service."),
+    ("{} はこの Viloka の管理下と確認できないため変更しません。", "Leaving {} unchanged because it cannot be verified as part of this installation."),
+    ("SSH 設定を変更できません。登録を手動で確認してください。{}", "Cannot edit the SSH configuration. Check the registered blocks manually: {}"),
+    ("{} の Viloka 表示サービスを解除します。", "Remove the Viloka display service at {}."),
+    ("{} から Viloka の SSH 設定を解除します。", "Remove Viloka SSH settings from {}."),
     // 接続経路
     ("SSH の接続先はホスト名、別名または user@host で指定してください", "Use a hostname, SSH alias or user@host"),
     ("転送名を作成できません", "Cannot generate a forwarding ID"),
