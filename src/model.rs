@@ -80,6 +80,8 @@ pub(crate) fn contiguous_times(indices: &[usize], times: Range<usize>) -> Result
 /// 位置は Meta の順、欠測は NaN、スケール展開済み。軸がなければ位置は0。
 pub trait Reader: Send {
     fn read(&mut self, t: usize, z: usize) -> Result<Plane>;
+    /// 明示的な再集計では、式などの内部に保持した計算値も破棄する。
+    fn clear_cache(&mut self) {}
     /// 同一ファイルの1地点を、times の先頭から連続して取得できる区間に限って返す。
     fn point_block(
         &mut self,

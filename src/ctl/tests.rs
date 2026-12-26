@@ -99,6 +99,16 @@ fn mixed_variables_split_by_month() -> Result<()> {
                         assert_eq!(paths[1], s.paths[1 + t / 2]);
                         let p = s.read(t, z)?;
                         assert_eq!(p.len(), 9);
+                        for rows in [0..1, 1..3, 0..3] {
+                            let band = s.reader.read_rows(t, z, rows.clone())?.unwrap();
+                            let expected = &p[rows.start * 3..rows.end * 3];
+                            assert_eq!(band.len(), expected.len());
+                            assert!(
+                                band.iter()
+                                    .zip(expected)
+                                    .all(|(a, b)| a.to_bits() == b.to_bits())
+                            );
+                        }
                         for (j, &value) in p.iter().enumerate() {
                             if [t, v, z, j] == [3, 1, 2, 3] {
                                 assert!(value.is_nan())

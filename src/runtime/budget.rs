@@ -11,6 +11,7 @@ pub(crate) struct ReadBudget {
     cpus: usize,
     limit: usize,
     target: usize,
+    spare: usize,
     last: Instant,
     previous: Option<Sample>,
 }
@@ -28,34 +29,57 @@ impl ReadBudget {
             cpus,
             limit,
             target: 1,
+            spare: 0,
             last: Instant::now(),
             previous: sample(),
         }
     }
 
     pub(crate) fn workers(&mut self, active: usize, worker_bytes: usize) -> usize {
-        if self.limit > 1 && self.last.elapsed() >= Duration::from_millis(200) {
+        self.probe(active, worker_bytes, false)
+    }
+
+    pub(crate) fn probe(&mut self, active: usize, worker_bytes: usize, slow: bool) -> usize {
+        let ms = if slow && self.target < 8 { 50 } else { 200 };
+        if self.last.elapsed() >= Duration::from_millis(ms) {
             self.last = Instant::now();
             let current = sample();
             self.target = match (&self.previous, &current) {
-                (Some(a), Some(b)) => self.capacity(a, b, active, worker_bytes),
-                _ => 1,
+                (Some(a), Some(b)) => {
+                    self.spare = self.idle(a, b).unwrap_or(0);
+                    self.capacity(a, b, active, worker_bytes)
+                }
+                _ => {
+                    self.spare = 0;
+                    1
+                }
             };
             self.previous = current;
         }
         self.target
     }
 
-    fn capacity(&self, a: &Sample, b: &Sample, active: usize, bytes: usize) -> usize {
+    pub(super) fn idle_capacity(&mut self) -> (usize, Option<usize>) {
+        self.workers(1, 16 << 20);
+        (
+            self.spare.min(self.limit),
+            self.previous.as_ref().map(|s| s.available),
+        )
+    }
+
+    fn idle(&self, a: &Sample, b: &Sample) -> Option<usize> {
         let elapsed = b.total.saturating_sub(a.total);
-        // OS が同じ統計を返した間も、メモリの空きは別に確認する。
-        let cpu = if elapsed < self.cpus as u64 {
-            self.target
-        } else {
-            // 読み出し中の CPU は使用分に含まれる。描画・操作に1コア分を残す。
+        (elapsed >= self.cpus as u64).then(|| {
             let idle = b.idle.saturating_sub(a.idle) as f64 / elapsed as f64;
-            (active + (idle * self.cpus as f64).round() as usize).saturating_sub(1)
-        };
+            (idle * self.cpus as f64).round() as usize
+        })
+    }
+
+    fn capacity(&self, a: &Sample, b: &Sample, active: usize, bytes: usize) -> usize {
+        // 読み出し中の CPU は使用分に含まれる。描画・操作に1コア分を残す。
+        let cpu = self
+            .idle(a, b)
+            .map_or(self.target, |n| (active + n).saturating_sub(1));
         // 読み出しで使っている分と空きの合計の半分まで。増やすときは段階的に。
         let memory = (active + b.available / bytes.max(1)) / 2;
         cpu.min(memory).min(self.target * 2).clamp(1, self.limit)

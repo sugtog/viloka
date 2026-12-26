@@ -231,6 +231,7 @@ impl Group {
         let reader = Box::new(Merged {
             nt: meta.nt(),
             size: meta.nx() * meta.ny(),
+            width: meta.nx(),
             levels: meta.levels.clone(),
             rows,
             parts: self.parts,
@@ -247,6 +248,7 @@ impl Group {
 struct Merged {
     nt: usize,
     size: usize,
+    width: usize,
     levels: Vec<f64>,
     rows: Vec<Vec<(usize, usize)>>,
     parts: Vec<Part>,
@@ -277,6 +279,33 @@ impl Merged {
 }
 
 impl Reader for Merged {
+    fn clear_cache(&mut self) {
+        for part in &mut self.parts {
+            part.reader.clear_cache();
+        }
+    }
+
+    fn read_rows(
+        &mut self,
+        t: usize,
+        z: usize,
+        rows: std::ops::Range<usize>,
+    ) -> Result<Option<Plane>> {
+        ensure!(
+            t < self.nt
+                && z < self.levels.len().max(1)
+                && self.width > 0
+                && !rows.is_empty()
+                && rows.end <= self.size / self.width,
+            "時刻・層・緯度行が範囲外です"
+        );
+        if let Some((i, local_t, local_z)) = self.locate(t, z) {
+            self.parts[i].reader.read_rows(local_t, local_z, rows)
+        } else {
+            Ok(Some(vec![f32::NAN; rows.len() * self.width].into()))
+        }
+    }
+
     fn point_block(
         &mut self,
         times: std::ops::Range<usize>,

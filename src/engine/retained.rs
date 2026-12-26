@@ -5,6 +5,8 @@ use crate::model::Meta;
 #[derive(Default)]
 pub(super) struct Retained {
     pub(super) prefetch: bool,
+    pub(super) input: Option<temporal::Native>,
+    pub(super) map: Option<temporal::MapPlan>,
     entries: Vec<(View, Vec<Layer>, usize)>,
 }
 

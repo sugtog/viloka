@@ -3,6 +3,7 @@ mod levels;
 mod reuse;
 pub(crate) use reuse::{can_rebuild, rebuild, same_values};
 mod retained;
+mod temporal;
 use crate::climate::Climate;
 pub use crate::store::point::{point_worker, point_workers};
 use crate::{
@@ -425,20 +426,25 @@ impl Engine {
                 192
             } * 1024
                 * 1024;
-        // 隣接コマでも使う時間フィルターの窓を、収まる場合だけ残す。
-        if crate::cloud::requested(&self.args)
-            && plain_map(v)
+        // 時間間隔と実際の格子数から必要量を求める。ローカルのファイルでも
+        // 窓の途中で面が追い出されると、1コマ送るたびに全時刻を読み直してしまう。
+        if horizontal(v)
             && v.op == Operation::Raw
+            && !v.analysis.derived()
             && let Some(filter) = &v.filters.time
         {
-            let radius = crate::filter::time::hourly_radius(filter);
-            let window = self.info.fields[v.var]
-                .nt()
-                .min(radius.saturating_mul(2).saturating_add(1));
-            let bytes = window.saturating_mul(layers.len() * crate::cloud::PLANE_BYTES);
-            if bytes <= crate::runtime::time_cache_limit() {
-                total = total.max(bytes);
-            }
+            let m = &self.info.fields[v.var];
+            let plan = temporal::MapPlan::get(
+                &mut self.retained.map,
+                filter,
+                m,
+                crate::cloud::requested(&self.args) && v.resample.is_none(),
+            )?;
+            let bytes = plan
+                .max_len()
+                .saturating_mul(m.nx() * m.ny() * size_of::<f32>() * layers.len());
+            let held = layers.iter().map(|&i| self.stores[i].plane_bytes()).sum();
+            total = total.max(bytes).min(crate::runtime::map_limit(held, bytes));
         }
         if self.cached_layers.0 != layers || self.cached_layers.1 != total {
             for (id, store) in self.stores.iter_mut().enumerate() {
@@ -788,16 +794,19 @@ impl Engine {
         let ids = v.layers();
         let fields = &self.info.fields;
         // リサンプリング後は ARCO の毎時値に固定せず、表示中の時間軸を検査する。
-        let window = crate::filter::time::Window::new(
+        let m = &fields[v.var];
+        let window = temporal::MapPlan::get(
+            &mut self.retained.map,
             filter,
-            &fields[v.var],
-            v.t,
+            m,
             cloud && v.resample.is_none(),
-        )?;
-        let keep = window.fits(self.cached_layers.1 / ids.len());
-        if keep {
+        )?
+        .window(v.t, m.nx() * m.ny())?;
+        let saved = window.retained_times(self.cached_layers.1 / ids.len());
+        let keep = saved == window.times();
+        if !saved.is_empty() {
             // 先に重なる面を保護する。ARCO に足りない時刻だけ、変数間で取得を並行する。
-            let times = window.times();
+            let times = saved.clone();
             let mut missing = vec![false; times.len()];
             for &id in &ids {
                 self.stores[id].keep_window(
@@ -818,19 +827,34 @@ impl Engine {
         }
         ids.into_iter()
             .map(|id| {
-                let read = |s| {
-                    let t = self.periods[id].start + s;
-                    if cloud {
-                        self.stores[id].read_for_display(t, v.z)
-                    } else {
-                        self.stores[id].read(t, v.z)
-                    }
+                // 色の統計はフィルター後の値から求める。
+                let offset = self.periods[id].start;
+                let times = window.times();
+                let mut sequence = if !cloud && v.resample.is_none() {
+                    crate::store::sequence::Sequence::new(
+                        offset + times.start..offset + times.end,
+                        m.nx() * m.ny(),
+                    )
+                } else {
+                    None
+                };
+                let progress = std::cell::RefCell::new(&mut *check);
+                let mut update = |i, n| progress.borrow_mut()(i, n);
+                let read = |s: usize| match &mut sequence {
+                    Some(seq) => seq.read_for_display(
+                        &mut self.stores[id],
+                        offset + s,
+                        v.z,
+                        saved.contains(&s),
+                        &mut || progress.borrow_mut()(s - times.start, times.len()),
+                    ),
+                    None => self.stores[id].read_plane(offset + s, v.z, saved.contains(&s)),
                 };
                 let values = if let Some(indices) = points(id) {
                     debug_assert_eq!(v.filters.space, Default::default());
-                    window.apply_at(read, check, keep, Some(indices))?
+                    window.apply_at(read, &mut update, keep, Some(indices))?
                 } else {
-                    let all = window.apply(read, check, keep)?;
+                    let all = window.apply(read, &mut update, keep)?;
                     v.filters.apply_space(&all, &fields[id], v.t, check)?
                 };
                 Ok(Layer {
@@ -873,7 +897,12 @@ impl Engine {
             }
             layers
         } else {
-            self.compute_values(v, check, partial_plot)?
+            let budget = if v.filters.time.is_some() {
+                crate::runtime::window_limit(0)
+            } else {
+                0
+            };
+            self.compute_values(v, check, partial_plot, budget)?
         };
         if retain {
             self.retained.put(v, &layers);
@@ -885,6 +914,7 @@ impl Engine {
         v: &View,
         check: &mut Check<'_>,
         partial_plot: bool,
+        budget: usize,
     ) -> Result<Vec<Layer>> {
         let direct = horizontal(v);
         if direct
@@ -894,6 +924,42 @@ impl Engine {
         {
             return self.filtered_map(v, filter, check, |_| None);
         }
+        // 表示軸のズームは入力範囲にしない。定点と平均範囲だけを先に切り出す。
+        let m = &self.info.fields[v.var];
+        let cloud = crate::cloud::requested(&self.args);
+        let band = if !direct
+            && !v.analysis.integrates(Axis::Lat)
+            && !v.analysis.integrates(Axis::Lon)
+            && !(cloud && partial_plot && regional_rows(v, m).is_some())
+            && v.filters.space == Default::default()
+            && (!v.varies(Axis::Lon) || !v.varies(Axis::Lat))
+        {
+            Some(temporal::Band::selected(v, m)?)
+        } else {
+            None
+        };
+        let cells = band
+            .as_ref()
+            .map_or_else(|| m.nx() * m.ny(), temporal::Band::cells);
+        let mut rolling =
+            temporal::Rolling::new(v, m, band.as_ref(), input_layers(v).len(), budget)?;
+        // 1行の時間窓すら収まらないときにも、選択帯を保ったまま逐次積算する。
+        let mut stream = v
+            .filters
+            .time
+            .as_ref()
+            .filter(|_| rolling.is_none())
+            .map(|f| crate::filter::time::Schedule::new(f, m, false))
+            .transpose()?;
+        let native = match &band {
+            Some(sel)
+                if stream.is_none()
+                    && rolling.as_ref().is_none_or(|r| r.height >= sel.rows.len()) =>
+            {
+                self.native_band(v, sel, check)?
+            }
+            _ => None,
+        };
         let fields = &self.info.fields;
         let m = &fields[v.var];
         let stores = &mut self.stores;
@@ -909,7 +975,8 @@ impl Engine {
         let input = vector.as_ref().unwrap_or(v);
         let ids = input.layers();
         // 時系列・時間断面は、各時刻から表示に必要な値だけを残す。
-        if v.varies(Axis::Time)
+        if native.is_none()
+            && v.varies(Axis::Time)
             && v.op == Operation::Raw
             && !v.analysis.derived()
             && !v.filters.active()
@@ -934,27 +1001,30 @@ impl Engine {
                 return Ok(vec![layer]);
             }
         }
-        let cloud = crate::cloud::requested(&self.args);
-        let rows = if cloud
+        let rows = if let Some(sel) = &band {
+            Some(sel.rows.clone())
+        } else if cloud
             && v.resample.is_none()
             && !v.analysis.derived()
             && v.op == Operation::Raw
             && !v.filters.active()
+            && partial_plot
         {
-            let fixed = (!v.varies(Axis::Lat)).then(|| {
-                let lat = v.pick(Axis::Lat);
-                lat.first()..lat.last() + 1
-            });
-            fixed
-                .filter(|r| r.len() < m.ny())
-                .or_else(|| partial_plot.then(|| regional_rows(v, m)).flatten())
+            regional_rows(v, m)
         } else {
             None
         };
+        // 非表示の経度を列として詰めても、セル面積などの添字は元のまま扱う。
+        let packed = band.as_ref().is_some_and(|s| s.packed(m.nx()));
         // 進捗は選んだ時刻と層の組み合わせで数える。アーカイブ内の通し番号は使わない。
-        let count = v.plane_count(m);
+        let rows = rows.unwrap_or(0..m.ny());
+        let height = rolling.as_ref().map_or(rows.len(), |r| r.height);
+        let count = v
+            .plane_count(m)
+            .saturating_mul(rows.len().div_ceil(height.max(1)));
         // 時間平均・積分で必要な次の面だけを、加算順を変えずに先読みする。
         let mut sequence = if ids.len() == 1
+            && band.is_none()
             && !cloud
             && v.resample.is_none()
             && v.op == Operation::Raw
@@ -975,7 +1045,7 @@ impl Engine {
         } else {
             None
         };
-        let mut read_input = |t: usize, z: usize, done: usize| {
+        let mut read_input = |t: usize, z: usize, done: usize, slab: &Range<usize>| {
             check(done, count)?;
             if let Some(seq) = &mut sequence {
                 let values =
@@ -988,102 +1058,164 @@ impl Engine {
                     ..Default::default()
                 }]);
             }
-            if v.op == Operation::Raw && !v.filters.active() {
-                raw_layers_in_band(
-                    stores,
-                    periods,
-                    &ids,
-                    t,
-                    z,
-                    cloud,
-                    rows.as_ref().map(|r| (r, ids.as_slice())),
-                )
-            } else if v.op == Operation::Raw {
-                ids.iter()
-                    .map(|&id| {
-                        let plane = |s| stores[id].read(periods[id].start + s, z);
-                        let values = v.filters.apply(plane, &fields[id], t, check)?;
-                        Ok(Layer {
-                            var: id,
-                            values,
-                            ..Default::default()
-                        })
-                    })
-                    .collect::<Result<Vec<_>>>()
-            } else {
-                let when = *m.times.get(t).context("気候値には時刻軸が必要です")?;
-                let (data, mut observed) = match archive.as_mut().and_then(Option::as_deref_mut) {
-                    Some(reference) => (reference, v.resample.map(|_| stores.as_mut_slice())),
-                    None => (stores.as_mut_slice(), None),
-                };
-                // 断面や平均では、各面に含まれる年数で全体のカウンターを戻さない。
-                let check = &mut |i, n| {
-                    if count > 1 {
-                        check(done, count)
+            let mut source = |s: usize, z: usize, check: &mut Check<'_>| -> Result<Vec<Layer>> {
+                if let Some(data) = &native {
+                    return Ok(vec![Layer {
+                        var: v.var,
+                        values: data.plane(s),
+                        ..Default::default()
+                    }]);
+                }
+                let mut result = if v.op == Operation::Raw {
+                    raw_layers_in_band(
+                        stores,
+                        periods,
+                        &ids,
+                        s,
+                        z,
+                        cloud,
+                        (slab.len() != m.ny()).then_some((slab, ids.as_slice())),
+                    )?
+                } else {
+                    let (data, observed) = match archive.as_mut().and_then(Option::as_deref_mut) {
+                        Some(reference) => (reference, v.resample.map(|_| stores.as_mut_slice())),
+                        None => (stores.as_mut_slice(), None),
+                    };
+                    let when = *m.times.get(s).context("気候値には時刻軸が必要です")?;
+                    if slab.len() != m.ny() {
+                        climate.evaluate_rows(
+                            data,
+                            observed,
+                            input,
+                            (when, z),
+                            slab.clone(),
+                            check,
+                        )?
                     } else {
-                        check(i, n)
+                        climate.evaluate_with_observations(data, observed, input, when, z, check)?
                     }
                 };
-                let mut layers = climate.evaluate_with_observations(
-                    data,
-                    observed.as_deref_mut(),
-                    input,
-                    when,
+                if let Some(sel) = &band {
+                    sel.trim(&mut result, m, slab)?;
+                }
+                Ok(result)
+            };
+            let mut progress = |i, n| {
+                if count > 1 {
+                    check(done, count)
+                } else {
+                    check(i, n)
+                }
+            };
+            let mut layers = if let Some(rolling) = &mut rolling {
+                rolling.read(
+                    t,
                     z,
-                    check,
-                )?;
-                if v.filters.active() {
-                    // 各時刻の気候値・偏差を先に計算し、欠測を保持したまま
-                    // 元の水平面でフィルターをかける。年数は対象時刻の有効年数。
-                    let progress = std::cell::RefCell::new(&mut *check);
+                    slab,
+                    &mut |_, _| progress(done, count),
+                    |s, z, update| {
+                        update(done, count)?;
+                        source(s, z, update)
+                    },
+                )?
+            } else if let Some(plan) = &mut stream {
+                let window = plan.window(t, cells)?;
+                if v.op == Operation::Raw {
+                    let mut layers = Vec::with_capacity(ids.len());
+                    for &id in &ids {
+                        let read = |s| {
+                            let index = periods[id].start + s;
+                            if let Some(sel) = &band {
+                                let values = stores[id].rows(index, z, slab.clone())?;
+                                return Ok(sel.columns(values, m.nx()));
+                            }
+                            stores[id].read_for_display(index, z)
+                        };
+                        layers.push(Layer {
+                            var: id,
+                            values: window.apply(read, &mut progress, false)?,
+                            ..Default::default()
+                        });
+                    }
+                    layers
+                } else {
+                    // 年数の情報には対象時刻の値を使う。計算順は気候値・偏差→時間→空間。
+                    let mut layers = source(t, z, &mut progress)?;
+                    let shared = std::cell::RefCell::new(&mut progress);
                     for layer in &mut layers {
-                        let mut update = |i, n| progress.borrow_mut()(i, n);
-                        let plane = |s: usize| {
+                        let read = |s| {
                             if s == t {
                                 return Ok(layer.values.clone());
                             }
-                            let mut values = climate.evaluate_with_observations(
-                                data,
-                                observed.as_deref_mut(),
-                                input,
-                                m.times[s],
-                                z,
-                                &mut **progress.borrow_mut(),
-                            )?;
-                            let at = values
-                                .iter()
-                                .position(|l| l.var == layer.var)
-                                .context("気候値の変数が見つかりません")?;
-                            Ok(values.swap_remove(at).values)
+                            source(s, z, &mut **shared.borrow_mut())?
+                                .into_iter()
+                                .find(|l| l.var == layer.var)
+                                .map(|l| l.values)
+                                .context("気候値の変数が見つかりません")
                         };
                         layer.values =
-                            v.filters.apply(plane, &fields[layer.var], t, &mut update)?;
+                            window.apply(read, &mut |i, n| shared.borrow_mut()(i, n), false)?;
                     }
+                    layers
                 }
-                Ok(layers)
+            } else {
+                source(t, z, &mut progress)?
+            };
+            if v.filters.space != Default::default() {
+                for layer in &mut layers {
+                    layer.values =
+                        v.filters
+                            .apply_space(&layer.values, &fields[layer.var], t, check)?;
+                }
             }
+            Ok(layers)
+        };
+        // 時間・鉛直差分では、直前の中心と両隣を次の差分でも使う。
+        // 層ごとに時間断面を走査するときだけ、3層分の断面まで保持する。
+        let mut stencil = std::collections::BTreeMap::new();
+        let capacity = if v.analysis == Analysis::Gradient(Axis::Z) {
+            let nt = if v.varies(Axis::Time) {
+                m.nt()
+            } else {
+                let t = v.pick(Axis::Time);
+                t.last() - t.first() + 1
+            };
+            (3 * nt)
+                .min((64 << 20) / (size_of::<Layer>() + cells * 6))
+                .max(3)
+        } else {
+            3
         };
         let mut done = 0;
-        let mut read = |t, z| {
+        let mut read = |t, z, slab: &Range<usize>| {
             let current = done;
             done += 1;
             // 断面や領域平均に切り出す前に元の格子で微分する。隣接面は進捗に重複計上しない。
             if v.analysis.derived()
                 && !matches!(v.analysis, Analysis::Integral { .. } | Analysis::Formula(_))
             {
-                crate::analysis::differentiate(v, fields, t, z, &mut |t, z| {
-                    read_input(t, z, current)
+                crate::analysis::differentiate(v, m, &m.lat[slab.clone()], t, z, &mut |t, z| {
+                    if !matches!(v.analysis, Analysis::Gradient(Axis::Time | Axis::Z)) {
+                        return read_input(t, z, current, slab);
+                    }
+                    if let Some(planes) = stencil.get(&(slab.start, z, t)) {
+                        return Ok(Vec::<Layer>::clone(planes));
+                    }
+                    let planes = read_input(t, z, current, slab)?;
+                    if stencil.len() == capacity {
+                        stencil.pop_first();
+                    }
+                    stencil.insert((slab.start, z, t), planes.clone());
+                    Ok(planes)
                 })
             } else {
-                read_input(t, z, current)
+                read_input(t, z, current, slab)
             }
         };
-        if direct && rows.is_none() {
-            read(v.t, v.z)
-        } else if let Some(rows) = &rows {
-            crate::reduce::slice_rows(v, fields, &self.areas, rows.clone(), &mut read)
+        if direct && rows.len() == m.ny() {
+            read(v.t, v.z, &rows)
         } else {
-            crate::reduce::slice(v, fields, &self.areas, &mut read)
+            crate::reduce::slice_window(v, fields, &self.areas, rows, packed, height, &mut read)
         }
     }
 

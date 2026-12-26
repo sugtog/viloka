@@ -258,6 +258,18 @@ struct Subset {
 }
 
 impl Reader for Subset {
+    fn clear_cache(&mut self) {
+        self.reader.clear_cache();
+    }
+
+    fn read_rows(&mut self, t: usize, z: usize, rows: Range<usize>) -> Result<Option<Plane>> {
+        self.reader.read_rows(
+            *self.indices.times.get(t).context("時刻の範囲外です。")?,
+            *self.indices.levels.get(z).context("層の範囲外です。")?,
+            rows,
+        )
+    }
+
     fn point_block(
         &mut self,
         times: Range<usize>,

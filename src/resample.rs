@@ -274,6 +274,7 @@ impl Description {
 struct Binned {
     reader: Box<dyn Reader>,
     plan: Plan,
+    nx: usize,
     size: usize,
     method: Method,
     generation: Option<Arc<AtomicU64>>,
@@ -292,6 +293,7 @@ pub(crate) fn wrap(
     source.reader = Box::new(Binned {
         reader: source.reader,
         plan,
+        nx: m.nx(),
         size: m.nx() * m.ny(),
         method: spec.method,
         generation,
@@ -301,10 +303,29 @@ pub(crate) fn wrap(
 
 impl Reader for Binned {
     fn read(&mut self, t: usize, z: usize) -> Result<Plane> {
+        self.bin(t, z, None)
+    }
+
+    fn read_rows(&mut self, t: usize, z: usize, rows: Range<usize>) -> Result<Option<Plane>> {
+        ensure!(
+            self.nx > 0 && !rows.is_empty() && rows.end <= self.size / self.nx,
+            "範囲外の緯度行です"
+        );
+        self.bin(t, z, Some(rows)).map(Some)
+    }
+
+    fn clear_cache(&mut self) {
+        self.reader.clear_cache();
+    }
+}
+
+impl Binned {
+    fn bin(&mut self, t: usize, z: usize, rows: Option<Range<usize>>) -> Result<Plane> {
         if self.plan.direction {
             return self.aggregate::<[f64; 3]>(
                 t,
                 z,
+                rows,
                 |[sin, cos, weight], x, w| {
                     let (s, c) = x.to_radians().sin_cos();
                     *sin += s * w;
@@ -324,6 +345,7 @@ impl Reader for Binned {
         self.aggregate::<[f64; 2]>(
             t,
             z,
+            rows,
             |[sum, weight], x, w| {
                 *sum += x * w;
                 *weight += w;
@@ -335,14 +357,12 @@ impl Reader for Binned {
             },
         )
     }
-}
-
-impl Binned {
     // 加算の順序を変えず、同じ時刻の格子点だけを分担する。
     fn aggregate<T: Default + Copy + Send>(
         &mut self,
         t: usize,
         z: usize,
+        rows: Option<Range<usize>>,
         add: impl Fn(&mut T, f64, f64) + Sync,
         finish: impl Fn(T) -> f32 + Sync + Send,
     ) -> Result<Plane> {
@@ -352,13 +372,27 @@ impl Binned {
             ensure!(generation() == id, "中止しました");
             Ok(())
         };
-        let mut sums = vec![T::default(); self.size];
+        let size = rows.as_ref().map_or(self.size, |r| r.len() * self.nx);
+        let mut sums = vec![T::default(); size];
         let mut threads = 1;
         let group = self.plan.groups[t].clone();
-        let mut sequence = crate::store::sequence::Sequence::new(group.clone(), self.size);
+        let mut sequence = rows
+            .is_none()
+            .then(|| crate::store::sequence::Sequence::new(group.clone(), self.size))
+            .flatten();
         for (k, i) in group.enumerate() {
             check()?;
-            let plane = if let Some(seq) = &mut sequence
+            let plane = if let Some(rows) = &rows {
+                if let Some(plane) = self.reader.read_rows(i, z, rows.clone())? {
+                    plane
+                } else {
+                    let full = self.reader.read(i, z)?;
+                    ensure!(full.len() == self.size, "水平面の格子が一致しません");
+                    full[rows.start * self.nx..rows.end * self.nx]
+                        .to_vec()
+                        .into()
+                }
+            } else if let Some(seq) = &mut sequence
                 && let Some(plane) =
                     seq.prefetch(self.reader.as_mut(), i, z, |_| false, &mut check)?
             {
@@ -366,9 +400,9 @@ impl Binned {
             } else {
                 self.reader.read(i, z)?
             };
-            ensure!(plane.len() == self.size, "水平面の格子が一致しません");
+            ensure!(plane.len() == size, "水平面の格子が一致しません");
             // 長い集計の途中でも、他の処理が忙しくなれば並列数を下げる。
-            if self.size >= 512 * 1024 && k % 8 == 0 {
+            if size >= 512 * 1024 && k % 8 == 0 {
                 threads = crate::runtime::bulk_threads();
             }
             let w = self.plan.weights.get(i).map_or(1., |[a, b]| b - a);
@@ -380,7 +414,7 @@ impl Binned {
             if threads > 1 {
                 sums.par_iter_mut()
                     .zip(&*plane)
-                    .with_min_len(self.size / threads)
+                    .with_min_len(size / threads)
                     .for_each(update);
             } else {
                 sums.iter_mut().zip(&*plane).for_each(update);
@@ -388,7 +422,7 @@ impl Binned {
         }
         let values: Vec<_> = if threads > 1 {
             sums.into_par_iter()
-                .with_min_len(self.size / threads)
+                .with_min_len(size / threads)
                 .map(finish)
                 .collect()
         } else {
@@ -401,6 +435,96 @@ impl Binned {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn binned_rows_match_full_planes_and_read_only_selected_rows() -> Result<()> {
+        use std::sync::atomic::AtomicUsize;
+
+        struct Input {
+            partial: bool,
+            reads: Arc<[AtomicUsize; 3]>,
+        }
+        impl Input {
+            fn values(t: usize, cells: Range<usize>) -> Plane {
+                cells
+                    .map(|i| match (t, i) {
+                        (_, 2) | (1, 5) => f32::NAN,
+                        (0, 6) => 350.,
+                        (1, 6) => 10.,
+                        _ => (t * 9 + i) as f32,
+                    })
+                    .collect::<Vec<_>>()
+                    .into()
+            }
+        }
+        impl Reader for Input {
+            fn read(&mut self, t: usize, _: usize) -> Result<Plane> {
+                self.reads[0].fetch_add(1, Ordering::Relaxed);
+                Ok(Self::values(t, 0..12))
+            }
+            fn read_rows(
+                &mut self,
+                t: usize,
+                _: usize,
+                rows: Range<usize>,
+            ) -> Result<Option<Plane>> {
+                self.reads[1].fetch_add(1, Ordering::Relaxed);
+                Ok(self
+                    .partial
+                    .then(|| Self::values(t, rows.start * 4..rows.end * 4)))
+            }
+            fn clear_cache(&mut self) {
+                self.reads[2].fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
+        for (method, direction) in [
+            (Method::Mean, false),
+            (Method::Sum, false),
+            (Method::Mean, true),
+        ] {
+            for partial in [false, true] {
+                let reads = Arc::new(std::array::from_fn(|_| AtomicUsize::new(0)));
+                let mut binned = Binned {
+                    reader: Box::new(Input {
+                        partial,
+                        reads: reads.clone(),
+                    }),
+                    plan: Plan {
+                        groups: vec![0..3, 3..3],
+                        weights: if direction {
+                            vec![]
+                        } else {
+                            vec![[0., 1.], [1., 3.], [3., 6.]]
+                        },
+                        direction,
+                    },
+                    nx: 4,
+                    size: 12,
+                    method,
+                    generation: None,
+                };
+                for t in 0..2 {
+                    let full = binned.read(t, 0)?;
+                    let start = reads[0].load(Ordering::Relaxed);
+                    let part = binned.read_rows(t, 0, 1..3)?.unwrap();
+                    assert!(
+                        part.iter()
+                            .map(|x| x.to_bits())
+                            .eq(full[4..12].iter().map(|x| x.to_bits()))
+                    );
+                    assert_eq!(
+                        reads[0].load(Ordering::Relaxed) - start,
+                        if partial || t == 1 { 0 } else { 3 }
+                    );
+                }
+                assert_eq!(reads[1].load(Ordering::Relaxed), 3);
+                binned.clear_cache();
+                assert_eq!(reads[2].load(Ordering::Relaxed), 1);
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn circular_average_keeps_missing_and_opposite_directions_undefined() -> Result<()> {
@@ -419,6 +543,7 @@ mod tests {
                 weights: vec![],
                 direction: true,
             },
+            nx: 4,
             size: 4,
             method: Method::Mean,
             generation: None,

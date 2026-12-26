@@ -34,6 +34,48 @@ fn read_lon_lat_in_row_major_order() -> anyhow::Result<()> {
 }
 
 #[test]
+fn latitude_bands_match_full_planes_for_transposed_packed_and_deferred_fields() -> anyhow::Result<()>
+{
+    let cache = tempdir()?;
+    for path in [
+        "tests/data/temp_6h.nc",
+        "src/nc/packed.nc",
+        "src/nc/coords.nc",
+    ] {
+        // 再オープンでヘッダ索引から作った DeferredField も確認する。
+        drop(super::open_with_cache(Path::new(path), Some(cache.path()))?);
+        for normalized in [false, true] {
+            let sources = super::open_with_cache(Path::new(path), Some(cache.path()))?;
+            for source in sources {
+                let mut source = if normalized {
+                    crate::grid::normalize(source)?
+                } else {
+                    source
+                };
+                let width = source.meta.nx();
+                let height = source.meta.ny();
+                for t in 0..source.meta.nt() {
+                    for z in 0..source.meta.nz() {
+                        let full = source.read(t, z)?;
+                        for rows in [0..1, height / 2..height, 0..height] {
+                            let band = source.reader.read_rows(t, z, rows.clone())?.unwrap();
+                            let expected = &full[rows.start * width..rows.end * width];
+                            assert!(
+                                band.iter()
+                                    .zip(expected)
+                                    .all(|(a, b)| a.to_bits() == b.to_bits())
+                            );
+                            assert_eq!(band.len(), expected.len());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn point_blocks_match_normalized_planes_and_reject_a_changed_file() -> anyhow::Result<()> {
     let dir = tempdir()?;
     let path = dir.path().join("series.nc");

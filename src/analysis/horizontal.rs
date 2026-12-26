@@ -68,11 +68,12 @@ impl Difference {
 pub(super) fn horizontal(
     op: Analysis,
     m: &Meta,
+    latitudes: &[f64],
     first: &[f32],
     second: Option<&[f32]>,
 ) -> Result<Plane> {
     use Analysis::{Convergence, Curl, Divergence, GradMag, Gradient};
-    let (nx, ny) = (m.nx(), m.ny());
+    let (nx, ny) = (m.nx(), latitudes.len());
     let u = first;
     let v = match op {
         Convergence(_) | Divergence(_) | Curl(_) => second.context("南北風が必要です")?,
@@ -98,14 +99,14 @@ pub(super) fn horizontal(
     let mut out = vec![0.; u.len()];
     let differentiate_row = |(j, row): (usize, &mut [f32])| {
         // 極では局所的な東・北の向きが一意に定まらない。
-        if m.lat[j].abs() >= 90. {
+        if latitudes[j].abs() >= 90. {
             row.fill(f32::NAN);
             return;
         }
-        let (sin, cos) = m.lat[j].to_radians().sin_cos();
+        let (sin, cos) = latitudes[j].to_radians().sin_cos();
         let east = 1. / (RADIUS * cos);
         let curvature = sin * east;
-        let lat = use_lat.then(|| Difference::new(&m.lat, j, false));
+        let lat = use_lat.then(|| Difference::new(latitudes, j, false));
         for (i, dst) in row.iter_mut().enumerate() {
             let k = j * nx + i;
             let dx = |f: &[f32]| lon[i].apply(f[k], |x| f[j * nx + x]) * east;
@@ -166,9 +167,9 @@ mod tests {
                     .map(move |x| ((x - 360.).powi(2) + y.powi(2)) as f32)
             })
             .collect();
-        let x = horizontal(Gradient(Axis::Lon), &m, &field, None)?;
-        let y = horizontal(Gradient(Axis::Lat), &m, &field, None)?;
-        let mag = horizontal(GradMag, &m, &field, None)?;
+        let x = horizontal(Gradient(Axis::Lon), &m, &m.lat, &field, None)?;
+        let y = horizontal(Gradient(Axis::Lat), &m, &m.lat, &field, None)?;
+        let mag = horizontal(GradMag, &m, &m.lat, &field, None)?;
         for (i, value) in mag.iter().enumerate() {
             let lat = m.lat[i / m.nx()];
             let dx =
@@ -191,7 +192,7 @@ mod tests {
         // 中心は北緯60°。u=10+2λ+3(φ−60)、v=4−λ+5(φ−60)（角度は度）。
         let u = [7., 9., 11., 10., 12., 14., 13., 15., 17.];
         let v = [-1., -2., -3., 4., 3., 2., 9., 8., 7.];
-        let run = |op| horizontal(op, &m, &u, Some(&v)).map(|p| p[4]);
+        let run = |op| horizontal(op, &m, &m.lat, &u, Some(&v)).map(|p| p[4]);
         let div = (9_f64.to_degrees() - 3. * 3_f64.sqrt()) / RADIUS;
         let curl = (-5_f64.to_degrees() + 12. * 3_f64.sqrt()) / RADIUS;
         assert_eq!(run(Divergence(1))?, div as f32);
@@ -209,12 +210,12 @@ mod tests {
             ..Meta::default()
         };
         let mut field = [0., 1., 0., -1.].repeat(3);
-        let dx = horizontal(Gradient(Axis::Lon), &m, &field, None)?;
+        let dx = horizontal(Gradient(Axis::Lon), &m, &m.lat, &field, None)?;
         assert!(dx[..4].iter().chain(&dx[8..]).all(|x| x.is_nan()));
         let slope = (1. / (RADIUS * 90_f64.to_radians())) as f32;
         assert_eq!(&dx[4..8], &[slope, 0., -slope, 0.]);
         field[7] = f32::NAN;
-        let dx = horizontal(Gradient(Axis::Lon), &m, &field, None)?;
+        let dx = horizontal(Gradient(Axis::Lon), &m, &m.lat, &field, None)?;
         assert!(dx[4].is_nan() && dx[6].is_nan() && dx[7].is_nan());
         assert_eq!(dx[5], 0.);
         Ok(())

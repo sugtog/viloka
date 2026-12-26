@@ -8,7 +8,7 @@ use crate::{
     view::Axis,
 };
 use anyhow::{Context, Result, bail, ensure};
-use std::{collections::VecDeque, sync::Arc};
+use std::{cell::RefCell, collections::VecDeque, sync::Arc};
 
 enum Node {
     Number(f64),
@@ -74,6 +74,9 @@ pub(crate) struct Evaluator {
     grid: Grid,
     nodes: Vec<Node>,
     root: usize,
+    // 積分で消えた時刻・層をキーに含めず、時間・鉛直微分の隣接面も共有する。
+    reusable: Vec<Option<[bool; 2]>>,
+    shared: RefCell<VecDeque<(Key, Values)>>,
 }
 
 impl Evaluator {
@@ -141,6 +144,46 @@ impl Evaluator {
                 .map(|(_, scale)| grid.levels.iter().map(|x| x * scale).collect())
                 .unwrap_or_default()
         };
+        let mut dependencies = Vec::<[bool; 2]>::with_capacity(nodes.len());
+        let mut reusable = Vec::with_capacity(nodes.len());
+        for node in &nodes {
+            let mut axes = match node {
+                Node::Number(_) => [false, false],
+                Node::Field(id, _) => [
+                    !fields[*id].times.is_empty(),
+                    !fields[*id].levels.is_empty(),
+                ],
+                Node::Unary(_, x) | Node::Diff(_, x) => dependencies[*x],
+                Node::Binary(_, x, y) => [
+                    dependencies[*x][0] || dependencies[*y][0],
+                    dependencies[*x][1] || dependencies[*y][1],
+                ],
+                Node::Integral(coord, _, x) => {
+                    let mut axes = dependencies[*x];
+                    match coord.axis() {
+                        Axis::Time => axes[0] = false,
+                        Axis::Z => axes[1] = false,
+                        _ => (),
+                    }
+                    axes
+                }
+            };
+            axes[0] &= grid.times.len() > 1;
+            axes[1] &= grid.levels.len() > 1;
+            reusable.push(
+                (matches!(node, Node::Integral(..))
+                    && ((!axes[0] && grid.times.len() > 1) || (!axes[1] && grid.levels.len() > 1)))
+                    .then_some(axes),
+            );
+            dependencies.push(axes);
+        }
+        for node in &nodes {
+            if let Node::Diff(coord, child) = node
+                && matches!(coord.axis(), Axis::Time | Axis::Z)
+            {
+                reusable[*child] = Some(dependencies[*child]);
+            }
+        }
         Ok(Self {
             grid: Grid {
                 lon: grid.lon.iter().map(|x| x.to_radians()).collect(),
@@ -152,7 +195,19 @@ impl Evaluator {
             },
             nodes,
             root,
+            reusable,
+            shared: RefCell::default(),
         })
+    }
+
+    pub(crate) fn clear_cache(&mut self) {
+        self.shared.get_mut().clear();
+    }
+
+    pub(crate) fn pointwise(&self) -> bool {
+        self.nodes
+            .iter()
+            .all(|n| !matches!(n, Node::Diff(..) | Node::Integral(..)))
     }
 
     pub(crate) fn read(
@@ -162,15 +217,52 @@ impl Evaluator {
         read: &mut dyn FnMut(usize, usize, usize) -> Result<Plane>,
         check: &mut dyn FnMut() -> Result<()>,
     ) -> Result<Plane> {
+        self.read_size(t, z, self.grid.size(), true, read, check)
+    }
+
+    pub(crate) fn read_rows(
+        &self,
+        t: usize,
+        z: usize,
+        rows: std::ops::Range<usize>,
+        read: &mut dyn FnMut(usize, usize, usize) -> Result<Plane>,
+        check: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<Option<Plane>> {
+        if !self.pointwise() {
+            return Ok(None);
+        }
+        ensure!(
+            !rows.is_empty() && rows.end <= self.grid.lat.len(),
+            "緯度行が範囲外です"
+        );
+        self.read_size(t, z, rows.len() * self.grid.lon.len(), false, read, check)
+            .map(Some)
+    }
+
+    // 点ごとの演算だけなら、元の水平面と同じ f64 の計算を部分行にも適用できる。
+    fn read_size(
+        &self,
+        t: usize,
+        z: usize,
+        size: usize,
+        use_shared: bool,
+        read: &mut dyn FnMut(usize, usize, usize) -> Result<Plane>,
+        check: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<Plane> {
+        let mut shared = self.shared.borrow_mut();
         let mut state = State {
             evaluator: self,
             read,
             check,
             cache: VecDeque::new(),
-            cache_size: (64 * 1024 * 1024 / (8 * self.grid.size())).clamp(1, 32),
+            cache_size: (64 * 1024 * 1024 / (8 * size)).clamp(1, 32),
+            shared: &mut shared,
+            size,
+            use_shared,
         };
         let values = state.eval(self.root, t, z)?;
-        let out = (0..self.grid.size())
+        (state.check)()?;
+        let out = (0..size)
             .map(|i| {
                 let x = values.at(i) as f32;
                 if x.is_finite() { x } else { f32::NAN }
@@ -356,6 +448,9 @@ struct State<'a> {
     check: &'a mut dyn FnMut() -> Result<()>,
     cache: VecDeque<(Key, Values)>,
     cache_size: usize,
+    shared: &'a mut VecDeque<(Key, Values)>,
+    size: usize,
+    use_shared: bool,
 }
 
 impl State<'_> {
@@ -368,8 +463,19 @@ impl State<'_> {
             self.cache.push_back(entry);
             return Ok(value);
         }
+        let shared_key = self.evaluator.reusable[id]
+            .filter(|_| self.use_shared)
+            .map(|[time, level]| (id, if time { t } else { 0 }, if level { z } else { 0 }));
+        if let Some(key) = shared_key
+            && let Some(i) = self.shared.iter().position(|(k, _)| *k == key)
+        {
+            let entry = self.shared.remove(i).unwrap();
+            let value = entry.1.clone();
+            self.shared.push_back(entry);
+            return Ok(value);
+        }
         let evaluator = self.evaluator;
-        let n = evaluator.grid.size();
+        let n = self.size;
         let value = match &evaluator.nodes[id] {
             Node::Number(x) => Values::Scalar(*x),
             Node::Field(field, convert) => {
@@ -394,6 +500,17 @@ impl State<'_> {
             self.cache.push_back((key, value.clone()));
             if self.cache.len() > self.cache_size {
                 self.cache.pop_front();
+            }
+            if let Some(key) = shared_key {
+                // 大きな格子でも追加保持を64 MiB以内に抑える。
+                let limit = (64 * 1024 * 1024 / (8 * self.size)).min(32);
+                if limit > 0 {
+                    (self.check)()?;
+                    self.shared.push_back((key, value.clone()));
+                    while self.shared.len() > limit {
+                        self.shared.pop_front();
+                    }
+                }
             }
         }
         Ok(value)
@@ -795,6 +912,184 @@ mod tests {
             &mut || anyhow::bail!("cancelled"),
         );
         assert!(result.is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_integrals_reuse_only_the_remaining_axes() -> Result<()> {
+        let m = grid();
+        let field = Expr::Field(0);
+        let source = |_, t: usize, z: usize| {
+            Ok((0..9)
+                .map(|i| {
+                    if i == 3 && t == 1 {
+                        f32::NAN
+                    } else {
+                        (i + 9 * t + 27 * z) as f32 / 7.
+                    }
+                })
+                .collect::<Vec<_>>()
+                .into())
+        };
+        for (coord, lo, hi) in [(Coord::Time, "#1", "#3"), (Coord::Level, "1000", "500")] {
+            let tree = Expr::Binary(
+                Binary::Sub,
+                Box::new(field.clone()),
+                Box::new(integral(coord, lo, hi, field.clone())),
+            );
+            let mut eval = Evaluator::new(&tree, std::slice::from_ref(&m), &m, 1, 0)?;
+            let mut reads = 0;
+            for outer in 0..3 {
+                for inner in 0..3 {
+                    let (t, z) = if coord == Coord::Time {
+                        (inner, outer)
+                    } else {
+                        (outer, inner)
+                    };
+                    let expected = eval.read_size(
+                        t,
+                        z,
+                        9,
+                        false,
+                        &mut |id, t, z| source(id, t, z),
+                        &mut || Ok(()),
+                    )?;
+                    let actual = eval.read(
+                        t,
+                        z,
+                        &mut |id, t, z| {
+                            reads += 1;
+                            source(id, t, z)
+                        },
+                        &mut || Ok(()),
+                    )?;
+                    assert!(
+                        actual
+                            .iter()
+                            .zip(expected.iter())
+                            .all(|(a, b)| a.to_bits() == b.to_bits())
+                    );
+                }
+            }
+            // 各出力の元の場9枚と、3つの残存軸に対する積分を各1回。
+            assert!(reads <= 18, "{coord:?}: {reads}");
+            eval.clear_cache();
+            let mut reread = 0;
+            eval.read(
+                0,
+                0,
+                &mut |id, t, z| {
+                    reread += 1;
+                    source(id, t, z)
+                },
+                &mut || Ok(()),
+            )?;
+            assert!(reread >= 3);
+            assert!(
+                eval.read(
+                    0,
+                    0,
+                    &mut |_, _, _| panic!("cancelled"),
+                    &mut || anyhow::bail!("cancelled")
+                )
+                .is_err()
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn adjacent_differences_share_their_operand_planes() -> Result<()> {
+        let m = grid();
+        for coord in [Coord::Time, Coord::Level] {
+            let tree = diff(coord, Expr::Unary(Unary::Sqrt, Box::new(Expr::Field(0))));
+            let eval = Evaluator::new(&tree, std::slice::from_ref(&m), &m, 1, 0)?;
+            let source = |_, t: usize, z: usize| {
+                Ok((0..9)
+                    .map(|i| (i + 9 * t + 27 * z + 1) as f32)
+                    .collect::<Vec<_>>()
+                    .into())
+            };
+            let mut reads = 0;
+            for i in 0..3 {
+                let (t, z) = if coord == Coord::Time { (i, 0) } else { (0, i) };
+                let expected = eval.read_size(
+                    t,
+                    z,
+                    9,
+                    false,
+                    &mut |id, t, z| source(id, t, z),
+                    &mut || Ok(()),
+                )?;
+                let actual = eval.read(
+                    t,
+                    z,
+                    &mut |id, t, z| {
+                        reads += 1;
+                        source(id, t, z)
+                    },
+                    &mut || Ok(()),
+                )?;
+                assert!(
+                    actual
+                        .iter()
+                        .zip(expected.iter())
+                        .all(|(a, b)| a.to_bits() == b.to_bits())
+                );
+            }
+            assert_eq!(reads, 3);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn pointwise_rows_match_full_grid_without_changing_missing_values() -> Result<()> {
+        let m = grid();
+        let tree = Expr::Unary(
+            Unary::Sqrt,
+            Box::new(Expr::Binary(
+                Binary::Add,
+                Box::new(Expr::Field(0)),
+                Box::new(Expr::Number(2.)),
+            )),
+        );
+        let eval = Evaluator::new(&tree, std::slice::from_ref(&m), &m, 1, 0)?;
+        let values = [0., 1., 2., -4., f32::NAN, 4., 5., 6., 7.];
+        let full = eval.read(0, 0, &mut |_, _, _| Ok(values.to_vec().into()), &mut || {
+            Ok(())
+        })?;
+        let part = eval
+            .read_rows(
+                0,
+                0,
+                1..3,
+                &mut |_, _, _| Ok(values[3..].to_vec().into()),
+                &mut || Ok(()),
+            )?
+            .unwrap();
+        assert!(
+            part.iter()
+                .zip(&full[3..])
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
+        let derivative = Evaluator::new(
+            &diff(Coord::X, Expr::Field(0)),
+            std::slice::from_ref(&m),
+            &m,
+            1,
+            0,
+        )?;
+        assert!(
+            derivative
+                .read_rows(
+                    0,
+                    0,
+                    1..3,
+                    &mut |_, _, _| panic!("nonlocal expression"),
+                    &mut || Ok(())
+                )?
+                .is_none()
+        );
         Ok(())
     }
 

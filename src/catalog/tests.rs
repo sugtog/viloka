@@ -12,6 +12,17 @@ impl Reader for Constant {
     fn read(&mut self, t: usize, z: usize) -> Result<Plane> {
         Ok(Arc::new(vec![self.0 + (t * 10 + z) as f32; 4]))
     }
+
+    fn read_rows(
+        &mut self,
+        t: usize,
+        z: usize,
+        rows: std::ops::Range<usize>,
+    ) -> Result<Option<Plane>> {
+        Ok(Some(
+            vec![self.0 + (t * 10 + z) as f32; rows.len() * 2].into(),
+        ))
+    }
 }
 
 fn source(path: &Path, name: &str, dates: &[&str], levels: &[f64], offset: f32) -> Source {
@@ -345,6 +356,14 @@ fn merge_months_and_layers_without_reading_unrelated_planes() -> Result<()> {
     assert_eq!(s.read(1, 1)?[1], 90.);
     assert_eq!(s.read(2, 0)?[1], 40.);
     assert!(s.read(2, 1)?.iter().all(|v| v.is_nan()));
+    assert_eq!(&**s.reader.read_rows(1, 1, 1..2)?.unwrap(), &[90., 90.]);
+    assert!(
+        s.reader
+            .read_rows(2, 1, 1..2)?
+            .unwrap()
+            .iter()
+            .all(|x| x.is_nan())
+    );
     assert!(s.read(3, 0).is_err());
     assert!(s.read(1, 2).is_err());
     Ok(())
@@ -572,6 +591,10 @@ fn explicit_alignment_keeps_exact_levels_and_archive_indices() -> Result<()> {
     assert_eq!(c.fields[0].meta.times[3].year, 2004);
     assert_eq!(c.fields[0].read(2, 0)?[0], 31.);
     assert_eq!(c.fields[1].read(2, 0)?[0], 120.);
+    assert_eq!(
+        &**c.fields[1].reader.read_rows(2, 0, 1..2)?.unwrap(),
+        &[120., 120.]
+    );
     assert_eq!(c.fields[2].read(1, 0)?[0], 210.);
     assert!(c.fields[2].read(1, 1).is_err());
     Ok(())

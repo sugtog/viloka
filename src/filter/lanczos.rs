@@ -93,8 +93,144 @@ pub(super) fn reflect_index(i: isize, start: usize, end: usize) -> usize {
     start + r as usize
 }
 
-/// 周期（または偶対称拡張の周期）に長いカーネルを折り畳む。
-/// 1タップごとに連続する要素を積算し、各画素での剰余算を避ける。
+/// 同じ長さ・境界条件の連続区間で共有する係数。
+pub(super) enum Design {
+    Singleton(Pass),
+    Mean {
+        pass: Pass,
+        period: usize,
+        cyclic: bool,
+    },
+    Weights {
+        weights: Vec<f64>,
+        period: usize,
+        origin: usize,
+    },
+}
+
+impl Design {
+    pub(super) fn new(
+        n: usize,
+        pass: Pass,
+        first: f64,
+        second: Option<f64>,
+        cyclic: bool,
+    ) -> Result<Self> {
+        if n <= 1 {
+            return Ok(Self::Singleton(pass));
+        }
+        let period = if cyclic { n } else { 2 * (n - 1) };
+        // 短い緯線では長い波長を直流成分として扱う。
+        let dc = 128. * period as f64;
+        if first >= dc {
+            return Ok(Self::Mean {
+                pass,
+                period,
+                cyclic,
+            });
+        }
+        let half = half_width(second.unwrap_or(first).min(dc));
+        let (weights, origin) = if 2 * half + 1 > period {
+            let folded = |p: f64| {
+                if p >= dc {
+                    return vec![1. / period as f64; period];
+                }
+                let mut w = vec![0.; period];
+                w[0] = 1.;
+                for j in 1..=half {
+                    let x = j as f64;
+                    let coefficient = sinc(2. * x / p) * sinc(x / (half + 1) as f64);
+                    let i = j % period;
+                    w[i] += coefficient;
+                    w[if i == 0 { 0 } else { period - i }] += coefficient;
+                }
+                let sum = w.iter().sum::<f64>();
+                w.iter_mut().for_each(|v| *v /= sum);
+                w
+            };
+            let mut weights = folded(first);
+            match pass {
+                Pass::Lowpass => (),
+                Pass::Highpass => {
+                    weights.iter_mut().for_each(|v| *v = -*v);
+                    weights[0] += 1.;
+                }
+                Pass::Bandpass => {
+                    let long =
+                        second.ok_or_else(|| anyhow::anyhow!("bandpass needs two cutoffs"))?;
+                    for (a, b) in weights.iter_mut().zip(folded(long)) {
+                        *a -= b;
+                    }
+                }
+            }
+            (weights, 0)
+        } else {
+            (kernel(pass, first, second)?, period - half)
+        };
+        Ok(Self::Weights {
+            weights,
+            period,
+            origin,
+        })
+    }
+
+    pub(super) fn bytes(&self) -> usize {
+        match self {
+            Self::Weights { weights, .. } => weights.capacity() * size_of::<f64>(),
+            _ => 0,
+        }
+    }
+
+    pub(super) fn apply(&self, values: &[f64]) -> Vec<f64> {
+        let n = values.len();
+        match self {
+            Self::Singleton(pass) => values
+                .iter()
+                .map(|&v| if *pass == Pass::Lowpass { v } else { 0. })
+                .collect(),
+            Self::Mean {
+                pass,
+                period,
+                cyclic,
+            } => {
+                let mut sum = values.iter().sum::<f64>();
+                if !cyclic {
+                    sum += values[1..n - 1].iter().sum::<f64>();
+                }
+                let mean = sum / *period as f64;
+                values
+                    .iter()
+                    .map(|&x| match pass {
+                        Pass::Lowpass => mean,
+                        Pass::Highpass => x - mean,
+                        Pass::Bandpass => 0.,
+                    })
+                    .collect()
+            }
+            Self::Weights {
+                weights,
+                period,
+                origin,
+            } => {
+                let padded = (*origin..*origin + n + weights.len() - 1)
+                    .map(|j| {
+                        let i = j % period;
+                        values[if i < n { i } else { period - i }]
+                    })
+                    .collect::<Vec<_>>();
+                let mut out = vec![0.; n];
+                for (offset, &w) in weights.iter().enumerate() {
+                    for (y, &x) in out.iter_mut().zip(&padded[offset..]) {
+                        *y += w * x;
+                    }
+                }
+                out
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 pub(super) fn line(
     values: &[f64],
     pass: Pass,
@@ -102,82 +238,5 @@ pub(super) fn line(
     second: Option<f64>,
     cyclic: bool,
 ) -> Result<Vec<f64>> {
-    let n = values.len();
-    if n <= 1 {
-        return Ok(values
-            .iter()
-            .map(|&v| if pass == Pass::Lowpass { v } else { 0. })
-            .collect());
-    }
-    let period = if cyclic { n } else { 2 * (n - 1) };
-    // 短い緯線では km 指定が数十万格子に相当する。最も長い非定常波の
-    // 周期の128倍を超えると、直流以外の応答はほぼゼロになる。
-    let dc = 128. * period as f64;
-    if first >= dc {
-        // 鏡映周期では両端を1回、内部を2回ずつ数える。
-        let mut sum = values.iter().sum::<f64>();
-        if !cyclic {
-            sum += values[1..n - 1].iter().sum::<f64>();
-        }
-        let mean = sum / period as f64;
-        return Ok(values
-            .iter()
-            .map(|&x| match pass {
-                Pass::Lowpass => mean,
-                Pass::Highpass => x - mean,
-                Pass::Bandpass => 0.,
-            })
-            .collect());
-    }
-    let half = half_width(second.unwrap_or(first).min(dc));
-    let (weights, origin) = if 2 * half + 1 > period {
-        // 全タップを生成せず、対称性を使って一周期に直接積算する。
-        let folded = |p: f64| {
-            if p >= dc {
-                return vec![1. / period as f64; period];
-            }
-            let mut w = vec![0.; period];
-            w[0] = 1.;
-            for j in 1..=half {
-                let x = j as f64;
-                let coefficient = sinc(2. * x / p) * sinc(x / (half + 1) as f64);
-                let i = j % period;
-                w[i] += coefficient;
-                w[if i == 0 { 0 } else { period - i }] += coefficient;
-            }
-            let sum = w.iter().sum::<f64>();
-            w.iter_mut().for_each(|v| *v /= sum);
-            w
-        };
-        let mut weights = folded(first);
-        match pass {
-            Pass::Lowpass => (),
-            Pass::Highpass => {
-                weights.iter_mut().for_each(|v| *v = -*v);
-                weights[0] += 1.;
-            }
-            Pass::Bandpass => {
-                let long = second.ok_or_else(|| anyhow::anyhow!("bandpass needs two cutoffs"))?;
-                for (a, b) in weights.iter_mut().zip(folded(long)) {
-                    *a -= b;
-                }
-            }
-        }
-        (weights, 0)
-    } else {
-        (kernel(pass, first, second)?, period - half)
-    };
-    let padded = (origin..origin + n + weights.len() - 1)
-        .map(|j| {
-            let i = j % period;
-            values[if i < n { i } else { period - i }]
-        })
-        .collect::<Vec<_>>();
-    let mut out = vec![0.; n];
-    for (offset, w) in weights.into_iter().enumerate() {
-        for (y, &x) in out.iter_mut().zip(&padded[offset..]) {
-            *y += w * x;
-        }
-    }
-    Ok(out)
+    Ok(Design::new(values.len(), pass, first, second, cyclic)?.apply(values))
 }

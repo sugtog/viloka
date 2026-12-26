@@ -7,6 +7,7 @@ use crate::{
     view::opened,
 };
 use anyhow::{Context, Result, ensure};
+use std::ops::Range;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicU64, Ordering},
@@ -20,6 +21,20 @@ impl Reader for Shared {
             .lock()
             .map_err(|_| anyhow::anyhow!("変数の読み取りを再開できません"))?
             .read_for_display(t, z)
+    }
+
+    fn clear_cache(&mut self) {
+        if let Ok(mut store) = self.0.lock() {
+            store.clear_stats();
+        }
+    }
+
+    fn read_rows(&mut self, t: usize, z: usize, rows: Range<usize>) -> Result<Option<Plane>> {
+        self.0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("変数の読み取りを再開できません"))?
+            .rows(t, z, rows)
+            .map(Some)
     }
 }
 #[derive(Clone)]
@@ -89,6 +104,43 @@ impl Reader for Computed {
                     .find(|s| s.id == field)
                     .context("数式の参照元がありません")?;
                 input.reader.read(input.start + i, k)
+            },
+            &mut || {
+                ensure!(generation() == id, "中止しました");
+                Ok(())
+            },
+        )
+    }
+
+    fn clear_cache(&mut self) {
+        self.program.clear_cache();
+        for input in &mut self.inputs.0 {
+            input.reader.clear_cache();
+        }
+    }
+
+    fn read_rows(&mut self, t: usize, z: usize, rows: Range<usize>) -> Result<Option<Plane>> {
+        if !self.program.pointwise() {
+            return Ok(None);
+        }
+        let generation = || self.generation.as_ref().map(|a| a.load(Ordering::Acquire));
+        let id = generation();
+        self.program.read_rows(
+            t,
+            z,
+            rows.clone(),
+            &mut |field, t, z| {
+                let (i, k) = self.common.source(field, t, z)?;
+                let input = self
+                    .inputs
+                    .0
+                    .iter_mut()
+                    .find(|s| s.id == field)
+                    .context("数式の参照元がありません")?;
+                input
+                    .reader
+                    .read_rows(input.start + i, k, rows.clone())?
+                    .context("緯度行を読み取れません")
             },
             &mut || {
                 ensure!(generation() == id, "中止しました");
@@ -178,5 +230,101 @@ impl Formula {
             }),
         };
         Ok(inputs)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        calc::{Binary, Expr},
+        model::Meta,
+        time::{Calendar, Stamp},
+    };
+    use std::sync::atomic::AtomicUsize;
+
+    struct InputReader {
+        full: Arc<AtomicUsize>,
+        bands: Arc<AtomicUsize>,
+        parts: Arc<AtomicUsize>,
+    }
+    impl Reader for InputReader {
+        fn read(&mut self, _: usize, _: usize) -> Result<Plane> {
+            self.full.fetch_add(1, Ordering::Relaxed);
+            Ok(vec![0., 1., 2., 3., f32::NAN, 5., 6., 7., 8.].into())
+        }
+
+        fn read_rows(&mut self, _t: usize, _z: usize, rows: Range<usize>) -> Result<Option<Plane>> {
+            self.bands.fetch_add(1, Ordering::Relaxed);
+            let all = [0., 1., 2., 3., f32::NAN, 5., 6., 7., 8.];
+            Ok(Some(all[rows.start * 3..rows.end * 3].to_vec().into()))
+        }
+
+        fn source_part(&self, _: usize, _: usize) -> Option<&[std::path::PathBuf]> {
+            self.parts.fetch_add(1, Ordering::Relaxed);
+            None
+        }
+    }
+
+    #[test]
+    fn computed_reads_pointwise_bands_and_preserves_full_values() -> Result<()> {
+        let m = Meta {
+            name: "t".into(),
+            units: "degC".into(),
+            lon: vec![0., 1., 2.],
+            lat: vec![-1., 0., 1.],
+            times: vec![Stamp::default().add_seconds(0, Calendar::default())?].into(),
+            ..Meta::default()
+        };
+        let full = Arc::new(AtomicUsize::new(0));
+        let bands = Arc::new(AtomicUsize::new(0));
+        let parts = Arc::new(AtomicUsize::new(0));
+        let reader = InputReader {
+            full: full.clone(),
+            bands: bands.clone(),
+            parts: parts.clone(),
+        };
+        let raw = Store::new(
+            Source {
+                meta: m.clone(),
+                paths: vec!["input.nc".into()],
+                reader: Box::new(reader),
+            },
+            None,
+        );
+        let tree = Expr::Binary(
+            Binary::Add,
+            Box::new(Expr::Field(0)),
+            Box::new(Expr::Field(0)),
+        );
+        let common = super::super::coords::common(std::slice::from_ref(&m), &[0])?;
+        let program = Evaluator::new(&tree, std::slice::from_ref(&m), &common.grid, 1, 0)?;
+        let mut computed = Computed {
+            common,
+            program,
+            inputs: Operands(vec![Input {
+                id: 0,
+                start: 0,
+                reader: Shared(Arc::new(Mutex::new(raw))),
+            }]),
+            generation: None,
+        };
+        let part = computed.read_rows(0, 0, 1..3)?.unwrap();
+        assert_eq!(full.load(Ordering::Relaxed), 0);
+        assert_eq!(bands.load(Ordering::Relaxed), 1);
+        let all = computed.read(0, 0)?;
+        assert!(
+            part.iter()
+                .zip(&all[3..])
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
+        assert_eq!(full.load(Ordering::Relaxed), 1);
+        computed.clear_cache();
+        computed.clear_cache();
+        // 参照元にファイルがあっても、ディスク索引のない Store は全時刻を走査しない。
+        assert_eq!(parts.load(Ordering::Relaxed), 0);
+        computed.read_rows(0, 0, 1..3)?;
+        assert_eq!(bands.load(Ordering::Relaxed), 2);
+        Ok(())
     }
 }

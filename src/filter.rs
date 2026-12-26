@@ -5,7 +5,9 @@
 
 mod butterworth;
 mod lanczos;
+mod lines;
 pub(crate) mod time;
+use lines::Lines;
 
 use crate::{
     engine::Check,
@@ -18,13 +20,13 @@ use std::fmt;
 
 const KM_PER_DEGREE: f64 = 111.195_080_233_532_9;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Method {
     Lanczos,
     Butterworth,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Pass {
     Lowpass,
     Highpass,
@@ -698,15 +700,18 @@ fn pole_line(values: &mut [f64], pass: Pass, cyclic: bool) {
 }
 
 fn filter_line(
+    lines: &Lines,
     values: &mut [f64],
     filter: &SpaceFilter,
     spacing: f64,
     periodic: bool,
 ) -> Result<()> {
     let (first, second) = validate_space_cutoff(filter.cutoff, filter.second, spacing)?;
-    filter_runs(values, filter.method, filter.pass, first, second, periodic)
+    lines.runs(values, filter.method, filter.pass, first, second, periodic)
 }
 
+// 時間と空間のフィルターは同じ連続区間の境界規則を使う。
+#[cfg(test)]
 fn filter_runs(
     values: &mut [f64],
     method: Method,
@@ -715,28 +720,7 @@ fn filter_runs(
     second: Option<f64>,
     periodic: bool,
 ) -> Result<()> {
-    let filter_segment = |line: &mut [f64], cyclic| -> Result<()> {
-        let result = match method {
-            Method::Lanczos => lanczos::line(line, pass, first, second, cyclic)?,
-            Method::Butterworth => butterworth::line(line, pass, first, second, cyclic)?,
-        };
-        line.copy_from_slice(&result);
-        Ok(())
-    };
-    // 欠測を含む全球経度では欠測位置を切れ目にして、日付変更線はつなぐ。
-    let Some(gap) = values.iter().position(|x| !x.is_finite()) else {
-        return filter_segment(values, periodic);
-    };
-    if periodic {
-        values.rotate_left(gap);
-    }
-    for (start, end) in finite_segments(values) {
-        filter_segment(&mut values[start..=end], false)?;
-    }
-    if periodic {
-        values.rotate_right(gap);
-    }
-    Ok(())
+    Lines::default().runs(values, method, pass, first, second, periodic)
 }
 
 fn transform_lon(
@@ -747,6 +731,7 @@ fn transform_lon(
     pass: Option<Pass>,
 ) -> Result<()> {
     let spacing = axis_spacing(&meta.lon, meta.cyclic)?;
+    let lines = Lines::default();
     let nx = meta.nx();
     let block = 128;
     for (k, chunk) in values.chunks_mut(nx * block).enumerate() {
@@ -766,7 +751,7 @@ fn transform_lon(
                         unit: DistanceUnit::Degree,
                         ..filter.clone()
                     };
-                    filter_line(line, &local, spacing, meta.cyclic)
+                    filter_line(&lines, line, &local, spacing, meta.cyclic)
                 } else {
                     pole_line(line, pass, meta.cyclic);
                     Ok(())
@@ -784,6 +769,7 @@ fn transform_lat(
     pass: Option<Pass>,
 ) -> Result<()> {
     let spacing = axis_spacing(&meta.lat, false)?;
+    let lines = Lines::default();
     let (nx, ny) = (meta.nx(), meta.ny());
     let (cutoff, second) = cutoff_degrees(filter, SpaceAxis::Lat, 0.)?;
     let local = SpaceFilter {
@@ -806,7 +792,7 @@ fn transform_lat(
                 for (v, row) in line.iter_mut().zip(values.chunks_exact(nx)) {
                     *v = row[x + j];
                 }
-                filter_line(line, &local, spacing, false)
+                filter_line(&lines, line, &local, spacing, false)
             })?;
         for (y, row) in values.chunks_exact_mut(nx).enumerate() {
             for (dst, column) in row[x..x + width].iter_mut().zip(used.chunks_exact(ny)) {
@@ -1308,7 +1294,10 @@ mod tests {
                 )?;
                 let mut reads = Vec::new();
                 let window = time::Window::new(filter, &m, target, true)?;
-                assert!(window.fits(50 * n * size_of::<f32>()));
+                assert_eq!(
+                    window.retained_times(50 * n * size_of::<f32>()),
+                    window.times()
+                );
                 let actual = window.apply(
                     |t| {
                         reads.push(t);

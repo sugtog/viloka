@@ -136,7 +136,30 @@ impl Design {
     }
 }
 
-/// 非周期の有効区間を x0, x1, …, xN, x(N−1), …, x1 に拡張して往復する。
+impl Design {
+    pub(super) fn bytes(&self) -> usize {
+        size_of::<Self>() + self.stages.capacity() * size_of::<(f64, bool, [Section; 2])>()
+    }
+
+    /// 非周期の有効区間は偶対称に拡張し、同じ設計の係数を共有する。
+    pub(super) fn line(&self, values: &[f64], periodic: bool) -> Result<Vec<f64>> {
+        let mut out = values.to_vec();
+        if !periodic && out.len() > 2 {
+            out.extend(values[1..values.len() - 1].iter().rev());
+        }
+        if !out.is_empty() {
+            self.circular(&mut out);
+        }
+        out.truncate(values.len());
+        ensure!(
+            out.iter().all(|x| x.is_finite()),
+            "non-finite Butterworth response"
+        );
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
 pub(super) fn line(
     values: &[f64],
     pass: Pass,
@@ -144,18 +167,5 @@ pub(super) fn line(
     second: Option<f64>,
     periodic: bool,
 ) -> Result<Vec<f64>> {
-    let design = Design::new(pass, first, second)?;
-    let mut out = values.to_vec();
-    if !periodic && out.len() > 2 {
-        out.extend(values[1..values.len() - 1].iter().rev());
-    }
-    if !out.is_empty() {
-        design.circular(&mut out);
-    }
-    out.truncate(values.len());
-    ensure!(
-        out.iter().all(|x| x.is_finite()),
-        "non-finite Butterworth response"
-    );
-    Ok(out)
+    Design::new(pass, first, second)?.line(values, periodic)
 }

@@ -82,6 +82,7 @@ pub struct Store {
     planes: Planes,
     point: Option<(point::Point, Plane)>,
     index: disk::Index,
+    persist_stats: bool,
     reads: usize,
 }
 
@@ -92,6 +93,7 @@ impl Store {
             paths,
             reader,
         } = source;
+        let persist_stats = cache.is_some() && !paths.is_empty();
         let index = disk::Index::new(&meta, &paths, cache);
         let mut store = Self {
             meta,
@@ -100,6 +102,7 @@ impl Store {
             planes: Planes::default(),
             point: None,
             index,
+            persist_stats,
             reads: 0,
         };
         store.set_budget(32 * 1024 * 1024);
@@ -113,6 +116,9 @@ impl Store {
     pub fn set_budget(&mut self, bytes: usize) {
         self.planes.limit = bytes;
         self.planes.shrink();
+    }
+    pub(crate) fn plane_bytes(&self) -> usize {
+        self.planes.bytes
     }
     pub(crate) fn set_prefetch(&mut self, enabled: bool) {
         self.planes.prefetch = enabled;
@@ -145,9 +151,19 @@ impl Store {
     // 公開データはファイル別の統計索引を持たない。コマ送りのたびに
     // 全格子点を集計せず、確定範囲を求めるときだけ stats で集計する。
     pub(crate) fn read_for_display(&mut self, t: usize, z: usize) -> Result<Plane> {
+        self.read_plane(t, z, true)
+    }
+
+    /// 窓全体を保存できないとき、周辺の一過性の読み込みで中央の面を追い出さない。
+    pub(crate) fn read_plane(&mut self, t: usize, z: usize, keep: bool) -> Result<Plane> {
         self.validate(t, z)?;
-        if let Some(plane) = self.planes.get((t, z, None)) {
-            return Ok(plane);
+        let key = (t, z, None);
+        if keep {
+            if let Some(plane) = self.planes.get(key) {
+                return Ok(plane);
+            }
+        } else if let Some((plane, _)) = self.planes.data.get(&key) {
+            return Ok(plane.clone());
         }
         self.reads += 1;
         let plane = self.reader.read(t, z)?;
@@ -155,7 +171,9 @@ impl Store {
             self.meta.nx().checked_mul(self.meta.ny()) == Some(plane.len()),
             "格子と読み取った値の数が一致しません"
         );
-        self.planes.put((t, z, None), plane.clone());
+        if keep {
+            self.planes.put(key, plane.clone());
+        }
         Ok(plane)
     }
 
@@ -261,14 +279,15 @@ impl Store {
 
     /// メタデータを保つ差し替えにも対応するため、明示的な再集計では面も捨てる。
     pub fn clear_stats(&mut self) {
+        self.reader.clear_cache();
         self.point = None;
         self.planes = Planes {
             limit: self.planes.limit,
             ..Planes::default()
         };
         self.index.reset();
-        // 公開データの統計索引はメモリのみ。全時刻×全層の走査は不要。
-        if self.paths.is_empty() {
+        // 数式の入力 Store など、ディスク索引を持たない場合は全時刻×全層の走査は不要。
+        if !self.persist_stats {
             return;
         }
         // 未訪問の月の古い統計も次の flush で破棄する。

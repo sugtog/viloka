@@ -253,6 +253,10 @@ fn flip_lat(values: &mut Plane, width: usize) {
     }
 }
 impl Reader for Ordered {
+    fn clear_cache(&mut self) {
+        self.reader.clear_cache();
+    }
+
     fn point_block(
         &mut self,
         times: std::ops::Range<usize>,
@@ -312,20 +316,44 @@ impl Reader for Ordered {
             "範囲外の緯度行です"
         );
         let time = self.times.as_ref().map_or(t, |times| times[t]);
-        let native = match self.order {
-            Horizontal::Reorder { .. } => return Ok(None),
+        let native = match &self.order {
+            Horizontal::Reorder {
+                rows: order,
+                duplicates,
+                ..
+            } => {
+                // 重複経度の検証は全行を対象とするため、通常の読み込みに任せる。
+                if !duplicates.is_empty() {
+                    return Ok(None);
+                }
+                let selected = &order[rows.clone()];
+                *selected.iter().min().unwrap()..*selected.iter().max().unwrap() + 1
+            }
             Horizontal::Natural => rows.clone(),
             Horizontal::FlipLat => self.height - rows.end..self.height - rows.start,
         };
-        let Some(mut values) = self.reader.read_rows(time, self.levels[z], native)? else {
+        let Some(mut values) = self
+            .reader
+            .read_rows(time, self.levels[z], native.clone())?
+        else {
             return Ok(None);
         };
         ensure!(
-            values.len() == self.width * rows.len(),
+            values.len() == self.width * native.len(),
             "緯度行の長さが一致しません"
         );
-        if matches!(self.order, Horizontal::FlipLat) {
-            flip_lat(&mut values, self.width);
+        match &self.order {
+            Horizontal::Natural => {}
+            Horizontal::FlipLat => flip_lat(&mut values, self.width),
+            Horizontal::Reorder {
+                rows: order, cols, ..
+            } => {
+                let selected = order[rows]
+                    .iter()
+                    .map(|i| i - native.start)
+                    .collect::<Vec<_>>();
+                values = permute(&values, &selected, cols, self.width).into();
+            }
         }
         Ok(Some(values))
     }
@@ -387,6 +415,60 @@ mod tests {
                 .collect::<Vec<_>>()
                 .into())
         }
+    }
+
+    #[test]
+    fn latitude_bands_follow_reordered_axes_and_preserve_nan() -> Result<()> {
+        struct Bands {
+            values: Vec<f32>,
+            width: usize,
+        }
+        impl Reader for Bands {
+            fn read(&mut self, t: usize, z: usize) -> Result<Plane> {
+                Ok(self
+                    .values
+                    .iter()
+                    .map(|&x| x + (t * 100 + z * 10) as f32)
+                    .collect::<Vec<_>>()
+                    .into())
+            }
+            fn read_rows(
+                &mut self,
+                t: usize,
+                z: usize,
+                rows: std::ops::Range<usize>,
+            ) -> Result<Option<Plane>> {
+                Ok(Some(
+                    self.values[rows.start * self.width..rows.end * self.width]
+                        .iter()
+                        .map(|&x| x + (t * 100 + z * 10) as f32)
+                        .collect::<Vec<_>>()
+                        .into(),
+                ))
+            }
+        }
+        let mut input = source(&[-180., -90., 0., 90.], &[]);
+        input.meta.lat = vec![0., 60., -60., 30.];
+        let mut values = (0..16).map(|i| i as f32).collect::<Vec<_>>();
+        values[7] = f32::NAN;
+        input.reader = Box::new(Bands { values, width: 4 });
+        let mut normalized = normalize(input)?;
+        for t in 0..2 {
+            for z in 0..2 {
+                let full = normalized.read(t, z)?;
+                for rows in [0..1, 1..3, 0..4] {
+                    let band = normalized.reader.read_rows(t, z, rows.clone())?.unwrap();
+                    let expected = &full[rows.start * 4..rows.end * 4];
+                    assert_eq!(band.len(), expected.len());
+                    assert!(
+                        band.iter()
+                            .zip(expected)
+                            .all(|(a, b)| a.to_bits() == b.to_bits())
+                    );
+                }
+            }
+        }
+        Ok(())
     }
     fn source(lon: &[f64], vals: &[f32]) -> Source {
         let meta = Meta {

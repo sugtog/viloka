@@ -114,6 +114,41 @@ impl Grid {
         let angle = s.atan2(c).to_degrees().rem_euclid(360.) as f32;
         if angle == 360. { 0. } else { angle }
     }
+
+    fn remap(&self, data: &[f32], first: usize, rows: std::ops::Range<usize>) -> Result<Plane> {
+        let size = self
+            .x
+            .len()
+            .checked_mul(rows.len())
+            .context("配列が大きすぎます")?;
+        let mut out = vec![f32::NAN; size];
+        let ys = &self.y[rows];
+        let fill = |(row, &y): (&mut [f32], &Option<Span>)| {
+            if let Some(y) = y {
+                let y = Span {
+                    lo: y.lo - first,
+                    hi: y.hi - first,
+                    ..y
+                };
+                for (cell, &x) in row.iter_mut().zip(&self.x) {
+                    if let Some(x) = x {
+                        *cell = self.interpolate(data, x, y);
+                    }
+                }
+            }
+        };
+        if size >= 512 * 1024
+            && let threads @ 2.. = crate::runtime::bulk_threads()
+        {
+            out.par_chunks_exact_mut(self.x.len())
+                .zip(ys)
+                .with_min_len((ys.len() / threads).max(1))
+                .for_each(fill);
+        } else {
+            out.chunks_exact_mut(self.x.len()).zip(ys).for_each(fill);
+        }
+        Ok(out.into())
+    }
 }
 
 struct Regridded {
@@ -122,8 +157,40 @@ struct Regridded {
 }
 
 impl Reader for Regridded {
+    fn clear_cache(&mut self) {
+        self.source.clear_cache();
+    }
+
     fn source_part(&self, t: usize, z: usize) -> Option<&[PathBuf]> {
         self.source.source_part(t, z)
+    }
+
+    fn read_rows(
+        &mut self,
+        t: usize,
+        z: usize,
+        rows: std::ops::Range<usize>,
+    ) -> Result<Option<Plane>> {
+        ensure!(
+            !rows.is_empty() && rows.end <= self.grid.y.len(),
+            "緯度行が範囲外です"
+        );
+        // 補間に必要な両側の元の緯度行を読む。欠測の扱いは通常の面と同じ。
+        let mut spans = self.grid.y[rows.clone()].iter().flatten();
+        let Some(first) = spans.next() else {
+            return Ok(None);
+        };
+        let (lo, hi) = spans.fold((first.lo, first.hi), |(lo, hi), span| {
+            (lo.min(span.lo), hi.max(span.hi))
+        });
+        let Some(data) = self.source.read_rows(t, z, lo..hi + 1)? else {
+            return Ok(None);
+        };
+        ensure!(
+            self.grid.nx.checked_mul(hi + 1 - lo) == Some(data.len()),
+            "格子と読み取った値の数が一致しません"
+        );
+        self.grid.remap(&data, lo, rows).map(Some)
     }
 
     fn read(&mut self, t: usize, z: usize) -> Result<Plane> {
@@ -133,34 +200,7 @@ impl Reader for Regridded {
             grid.nx.checked_mul(grid.ny) == Some(data.len()),
             "格子と読み取った値の数が一致しません"
         );
-        let size = grid
-            .x
-            .len()
-            .checked_mul(grid.y.len())
-            .context("配列が大きすぎます")?;
-        let mut out = vec![f32::NAN; size];
-        let fill = |(row, &y): (&mut [f32], &Option<Span>)| {
-            if let Some(y) = y {
-                for (cell, &x) in row.iter_mut().zip(&grid.x) {
-                    if let Some(x) = x {
-                        *cell = grid.interpolate(&data, x, y);
-                    }
-                }
-            }
-        };
-        if size >= 512 * 1024
-            && let threads @ 2.. = crate::runtime::bulk_threads()
-        {
-            out.par_chunks_exact_mut(grid.x.len())
-                .zip(&grid.y)
-                .with_min_len((grid.y.len() / threads).max(1))
-                .for_each(fill);
-        } else {
-            out.chunks_exact_mut(grid.x.len())
-                .zip(&grid.y)
-                .for_each(fill);
-        }
-        Ok(out.into())
+        grid.remap(&data, 0, 0..grid.y.len())
     }
 }
 
@@ -216,6 +256,69 @@ pub(super) fn prepare(c: &mut Catalog, ids: &[usize]) -> Result<()> {
         c.fields.push(field);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod band_tests {
+    use super::*;
+
+    #[test]
+    fn bands_match_full_interpolation() -> Result<()> {
+        struct Values(Vec<f32>);
+        impl Reader for Values {
+            fn read(&mut self, _: usize, _: usize) -> Result<Plane> {
+                Ok(self.0.clone().into())
+            }
+            fn read_rows(
+                &mut self,
+                _: usize,
+                _: usize,
+                rows: std::ops::Range<usize>,
+            ) -> Result<Option<Plane>> {
+                Ok(Some(self.0[rows.start * 3..rows.end * 3].to_vec().into()))
+            }
+        }
+        let src = Meta {
+            lon: vec![0., 90., 180.],
+            lat: vec![-1., 0., 1.],
+            ..Meta::default()
+        };
+        let dst = Meta {
+            lon: vec![0., 45., 90., 135., 180.],
+            lat: vec![-2., -1., -0.5, 0.5, 1., 2.],
+            ..Meta::default()
+        };
+        let mut reader = Regridded {
+            source: Box::new(Values(vec![
+                0.,
+                10.,
+                20.,
+                30.,
+                40.,
+                f32::NAN,
+                60.,
+                70.,
+                80.,
+            ])),
+            grid: Grid::new(&src, &dst)?,
+        };
+        for direction in [false, true] {
+            reader.grid.direction = direction;
+            let full = reader.read(0, 0)?;
+            for rows in [1..2, 2..4, 3..5, 0..6] {
+                let band = reader.read_rows(0, 0, rows.clone())?.unwrap();
+                let expected = &full[rows.start * dst.nx()..rows.end * dst.nx()];
+                assert_eq!(band.len(), expected.len());
+                assert!(
+                    band.iter()
+                        .zip(expected)
+                        .all(|(a, b)| a.to_bits() == b.to_bits())
+                );
+            }
+            assert!(reader.read_rows(0, 0, 0..1)?.is_none());
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

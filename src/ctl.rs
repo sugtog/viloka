@@ -165,19 +165,19 @@ impl Layout {
 struct Binary {
     layout: Arc<Layout>,
     start: u64,
+    width: usize,
+    height: usize,
     nz: usize,
     current: Option<(usize, File)>,
 }
-impl Reader for Binary {
-    fn source_part(&self, t: usize, z: usize) -> Option<&[PathBuf]> {
-        if z >= self.nz {
-            return None;
-        }
-        Some(&self.layout.part(t)?.paths)
-    }
-    fn read(&mut self, t: usize, z: usize) -> Result<Plane> {
+
+impl Binary {
+    fn read_band(&mut self, t: usize, z: usize, rows: std::ops::Range<usize>) -> Result<Plane> {
         let l = &self.layout;
-        ensure!(z < self.nz, "層が範囲外です");
+        ensure!(
+            z < self.nz && !rows.is_empty() && rows.end <= self.height,
+            "層または緯度行が範囲外です"
+        );
         let p = l.part(t).context("時刻が範囲外です")?;
         let file = &p.paths[1];
         if self.current.as_ref().is_none_or(|(s, _)| *s != p.first) {
@@ -187,8 +187,10 @@ impl Reader for Binary {
             ));
         }
         let rec = (t - p.first) as u64 * l.planes + self.start + z as u64;
-        let offset = l.header + rec * (l.bytes + 2 * p.marker) + p.marker;
-        let mut buf = vec![0u8; l.bytes as usize];
+        let row_bytes = self.width * 4;
+        let offset =
+            l.header + rec * (l.bytes + 2 * p.marker) + p.marker + (rows.start * row_bytes) as u64;
+        let mut buf = vec![0u8; rows.len() * row_bytes];
         self.current
             .as_ref()
             .unwrap()
@@ -213,6 +215,28 @@ impl Reader for Binary {
             })
             .collect::<Vec<_>>();
         Ok(values.into())
+    }
+}
+
+impl Reader for Binary {
+    fn source_part(&self, t: usize, z: usize) -> Option<&[PathBuf]> {
+        if z >= self.nz {
+            return None;
+        }
+        Some(&self.layout.part(t)?.paths)
+    }
+
+    fn read(&mut self, t: usize, z: usize) -> Result<Plane> {
+        self.read_band(t, z, 0..self.height)
+    }
+
+    fn read_rows(
+        &mut self,
+        t: usize,
+        z: usize,
+        rows: std::ops::Range<usize>,
+    ) -> Result<Option<Plane>> {
+        self.read_band(t, z, rows).map(Some)
     }
 }
 pub fn open(path: &Path) -> Result<Vec<Source>> {
@@ -247,6 +271,8 @@ pub fn open(path: &Path) -> Result<Vec<Source>> {
         let reader = Box::new(Binary {
             layout: layout.clone(),
             start,
+            width: d.lon.len(),
+            height: d.lat.len(),
             nz,
             current: None,
         });

@@ -29,6 +29,37 @@ struct Field {
     count: Vec<usize>,
 }
 
+impl Field {
+    fn read_band(&mut self, t: usize, z: usize, rows: std::ops::Range<usize>) -> Result<Plane> {
+        ensure!(
+            !rows.is_empty() && rows.end <= self.count[self.y],
+            "範囲外の緯度行です"
+        );
+        for (axis, pos) in [(self.t, t), (self.z, z)] {
+            if let Some(axis) = axis {
+                self.start[axis] = pos;
+            } else {
+                ensure!(pos == 0, "{} に対応する軸がありません", self.var.path());
+            }
+        }
+        let values = if rows.len() == self.count[self.y] {
+            read_values(&self.file, &self.var, &self.pack, &self.start, &self.count)?
+        } else {
+            let mut start = self.start.clone();
+            let mut count = self.count.clone();
+            start[self.y] = rows.start;
+            count[self.y] = rows.len();
+            read_values(&self.file, &self.var, &self.pack, &start, &count)?
+        };
+        Ok(if self.x < self.y {
+            transpose(&values, self.count[self.x], rows.len())
+        } else {
+            values
+        }
+        .into())
+    }
+}
+
 impl Reader for Field {
     fn point_block(
         &mut self,
@@ -41,20 +72,16 @@ impl Reader for Field {
     }
 
     fn read(&mut self, t: usize, z: usize) -> Result<Plane> {
-        for (axis, pos) in [(self.t, t), (self.z, z)] {
-            if let Some(axis) = axis {
-                self.start[axis] = pos;
-            } else {
-                ensure!(pos == 0, "{} に対応する軸がありません", self.var.path());
-            }
-        }
-        let values = read_values(&self.file, &self.var, &self.pack, &self.start, &self.count)?;
-        Ok(if self.x < self.y {
-            transpose(&values, self.count[self.x], self.count[self.y])
-        } else {
-            values
-        }
-        .into())
+        self.read_band(t, z, 0..self.count[self.y])
+    }
+
+    fn read_rows(
+        &mut self,
+        t: usize,
+        z: usize,
+        rows: std::ops::Range<usize>,
+    ) -> Result<Option<Plane>> {
+        self.read_band(t, z, rows).map(Some)
     }
 }
 
@@ -118,12 +145,27 @@ impl DeferredField {
 }
 
 impl Reader for DeferredField {
+    fn clear_cache(&mut self) {
+        if let Some(reader) = &mut self.reader {
+            reader.clear_cache();
+        }
+    }
+
     fn source_part(&self, _: usize, _: usize) -> Option<&[PathBuf]> {
         Some(std::slice::from_ref(&self.file.path))
     }
 
     fn read(&mut self, t: usize, z: usize) -> Result<Plane> {
         self.reader()?.read(t, z)
+    }
+
+    fn read_rows(
+        &mut self,
+        t: usize,
+        z: usize,
+        rows: std::ops::Range<usize>,
+    ) -> Result<Option<Plane>> {
+        self.reader()?.read_rows(t, z, rows)
     }
 
     fn point_block(

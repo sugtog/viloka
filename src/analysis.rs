@@ -54,6 +54,10 @@ impl Analysis {
             _ => None,
         }
     }
+    pub(crate) fn horizontal_derivative(&self) -> bool {
+        matches!(self, Self::Gradient(Axis::Lon | Axis::Lat) | Self::GradMag)
+            || self.partner().is_some()
+    }
     pub fn integrates(&self, axis: Axis) -> bool {
         matches!(*self,Self::Integral{axis:a,..} if a==axis)
     }
@@ -366,12 +370,12 @@ fn vertical_scale(m: &Meta) -> Result<f64> {
 // 微分には切り出す前の隣接点を使う。向きは座標の増加方向（気圧は下向き）。
 pub(crate) fn differentiate(
     v: &View,
-    fields: &[Meta],
+    m: &Meta,
+    lat: &[f64],
     t: usize,
     z: usize,
     read: &mut dyn FnMut(usize, usize) -> Result<Vec<Layer>>,
 ) -> Result<Vec<Layer>> {
-    let m = &fields[v.var];
     let mut planes = read(t, z)?.into_iter();
     let mut f = planes.next().context("変数が見つかりません")?;
     f.values = if let Analysis::Gradient(a @ (Axis::Time | Axis::Z)) = v.analysis {
@@ -418,6 +422,7 @@ pub(crate) fn differentiate(
         let mut values = horizontal::horizontal(
             v.analysis.clone(),
             m,
+            lat,
             &f.values,
             north.as_ref().map(|l| l.values.as_slice()),
         )?;

@@ -2,6 +2,7 @@
 use super::{Cycle, Target};
 use crate::{engine::Check, model::Plane, store::Store, time::Stamp, view::Layer};
 use anyhow::{Context, Result};
+use std::ops::Range;
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct Field {
@@ -15,11 +16,15 @@ impl Target {
         stores: &mut [Store],
         (i, j): (usize, usize),
         z: usize,
+        rows: Option<[usize; 2]>,
     ) -> Result<(Plane, Option<Plane>)> {
         let mut read = |id: usize, t| {
             let store = &mut stores[id];
             let z = if store.meta.levels.is_empty() { 0 } else { z };
-            store.read_for_display(t, z)
+            match rows {
+                Some([first, end]) => store.rows(t, z, first..end),
+                None => store.read_for_display(t, z),
+            }
         };
         Ok((
             read(self.var, i)?,
@@ -46,16 +51,42 @@ impl Field {
         z: usize,
         check: &mut Check<'_>,
     ) -> Result<Self> {
-        let mut mean = Self::new(c.n, c.direction || c.target.other.is_some());
+        Self::mean_rows(c, stores, slot, z, None, check)
+    }
+
+    pub(super) fn mean_rows(
+        c: &Cycle,
+        stores: &mut [Store],
+        slot: usize,
+        z: usize,
+        rows: Option<[usize; 2]>,
+        check: &mut Check<'_>,
+    ) -> Result<Self> {
+        let n = rows.map_or(c.n, |[first, end]| {
+            (end - first) * stores[c.target.var].meta.nx()
+        });
+        let mut mean = Self::new(n, c.direction || c.target.other.is_some());
         if let Some(samples) = c.slots.get(&slot) {
             for (k, &position) in samples.iter().enumerate() {
                 check(k, samples.len())?;
-                let (a, b) = c.target.read(stores, position, z)?;
+                let (a, b) = c.target.read(stores, position, z, rows)?;
                 mean.push(&a, b.as_deref().map(Vec::as_slice), c.direction);
             }
         }
         mean.finish(c.direction);
         Ok(mean)
+    }
+
+    pub(super) fn slice(&self, cells: Range<usize>) -> Self {
+        Self {
+            x: self.x[cells.clone()].to_vec(),
+            y: if self.y.is_empty() {
+                Vec::new()
+            } else {
+                self.y[cells.clone()].to_vec()
+            },
+            count: self.count[cells].to_vec(),
+        }
     }
 
     pub(super) fn push(&mut self, a: &[f32], b: Option<&[f32]>, direction: bool) {
@@ -134,6 +165,7 @@ impl Field {
         when: Stamp,
         z: usize,
         anomaly: bool,
+        rows: Option<[usize; 2]>,
     ) -> Result<Vec<Layer>> {
         let (a, b) = if anomaly {
             let locate = |id: usize| {
@@ -148,17 +180,18 @@ impl Field {
             };
             let i = locate(c.target.var)?;
             let j = c.target.other.map(locate).transpose()?.unwrap_or(0);
-            let (a, b) = c.target.read(stores, (i, j), z)?;
+            let (a, b) = c.target.read(stores, (i, j), z, rows)?;
             (Some(a), b)
         } else {
             (None, None)
         };
-        let mut x = Vec::with_capacity(c.n);
+        let n = self.x.len();
+        let mut x = Vec::with_capacity(n);
         let mut y = Vec::new();
         if c.target.other.is_some() {
-            y.reserve_exact(c.n)
+            y.reserve_exact(n)
         }
-        for i in 0..c.n {
+        for i in 0..n {
             let mut cx = self.x[i];
             if c.direction {
                 cx = self.y[i].atan2(cx).to_degrees().rem_euclid(360.);

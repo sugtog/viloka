@@ -278,6 +278,346 @@ fn smooth_matches_kochi_and_preserves_missing_windows() -> Result<()> {
 }
 
 #[test]
+fn smoothing_reuses_daily_fields_across_adjacent_dates() -> Result<()> {
+    let dates: Vec<_> = [2019, 2020]
+        .into_iter()
+        .flat_map(|year| {
+            (0..365).map(move |day| {
+                stamp(year, 1, 1)
+                    .add_seconds(day * 86400, Calendar::NoLeap)
+                    .unwrap()
+            })
+        })
+        .collect();
+    let rows: Vec<_> = (0..dates.len())
+        .map(|i| {
+            vec![
+                ((i * 17) % 113) as f32,
+                if i % 41 == 0 { f32::NAN } else { 2. },
+            ]
+        })
+        .collect();
+    let make = || {
+        let mut s = store("t", &dates, rows.clone());
+        s.meta.calendar = Calendar::NoLeap;
+        s
+    };
+    let mut cached = [make()];
+    let mut blocked = [make()];
+    let target = Target {
+        var: 0,
+        other: None,
+    };
+    let cycle = Cycle::new(&cached, target, [2019, 2020])?;
+    let bytes = Field::new(cycle.n, false).bytes();
+    let mut fast = Climate::default();
+    let mut slow = Climate::default();
+    let mut check = |_, _| Ok(());
+    for &date in &dates[100..133] {
+        let key = Key {
+            target,
+            z: 0,
+            slot: cycle.slot(date),
+            smooth: true,
+            rows: None,
+        };
+        let a = fast.field(
+            &mut cached,
+            &cycle,
+            key,
+            (TAPS + 5) * bytes,
+            true,
+            &mut check,
+        )?;
+        let b = slow.field(
+            &mut blocked,
+            &cycle,
+            key,
+            (TAPS + 1) * bytes,
+            true,
+            &mut check,
+        )?;
+        assert_eq!(bincode::serialize(&*a)?, bincode::serialize(&*b)?);
+    }
+    assert!(cached[0].reads() < blocked[0].reads() / 2);
+    Ok(())
+}
+
+#[test]
+fn climate_rows_match_full_grid_and_keep_separate_cached_ranges() -> Result<()> {
+    use std::{
+        ops::Range,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
+    struct Reads {
+        full: AtomicUsize,
+        rows: AtomicUsize,
+    }
+    struct RowValues {
+        values: Vec<Plane>,
+        reads: Arc<Reads>,
+    }
+    impl Reader for RowValues {
+        fn read(&mut self, t: usize, _: usize) -> Result<Plane> {
+            self.reads.full.fetch_add(1, Ordering::Relaxed);
+            Ok(self.values[t].clone())
+        }
+        fn read_rows(&mut self, t: usize, _: usize, rows: Range<usize>) -> Result<Option<Plane>> {
+            self.reads.rows.fetch_add(1, Ordering::Relaxed);
+            Ok(Some(
+                self.values[t][rows.start * 4..rows.end * 4].to_vec().into(),
+            ))
+        }
+    }
+    let dates: Vec<_> = [(2019, 365), (2020, 366)]
+        .into_iter()
+        .flat_map(|(year, n)| {
+            (0..n).map(move |day| {
+                stamp(year, 1, 1)
+                    .add_seconds(day * 86400, Calendar::Gregorian)
+                    .unwrap()
+            })
+        })
+        .collect();
+    let mut counters = Vec::new();
+    let mut make = |name: &str, offset: f32| {
+        let reads = Arc::new(Reads {
+            full: AtomicUsize::new(0),
+            rows: AtomicUsize::new(0),
+        });
+        let values: Vec<Plane> = (0..dates.len())
+            .map(|t| {
+                (0..12)
+                    .map(|i| {
+                        if (i + t) % 29 == 0 {
+                            f32::NAN
+                        } else {
+                            ((t * 17 + i * 13) % 101) as f32 + offset
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .into()
+            })
+            .collect();
+        let meta = Meta {
+            name: name.into(),
+            lon: vec![0., 90., 180., 270.],
+            lat: vec![-20., 0., 20.],
+            times: dates.clone().into(),
+            ..Default::default()
+        };
+        let mut store = Store::new(
+            Source {
+                meta,
+                paths: vec![],
+                reader: Box::new(RowValues {
+                    values,
+                    reads: reads.clone(),
+                }),
+            },
+            None,
+        );
+        store.set_budget(0);
+        counters.push(reads);
+        store
+    };
+    let mut stores = [make("u", 0.), make("v", 3.)];
+    let mut observed = [make("u", 1.), make("v", 4.)];
+    let compare = |expected: &[Layer], actual: &[Layer], rows: Range<usize>| {
+        assert_eq!(expected.len(), actual.len());
+        let cells = rows.start * 4..rows.end * 4;
+        for (a, b) in expected.iter().zip(actual) {
+            assert_eq!(a.var, b.var);
+            assert_eq!(a.years, b.years);
+            assert_eq!(a.reference_years, b.reference_years);
+            assert_eq!(
+                a.values[cells.clone()]
+                    .iter()
+                    .map(|v| v.to_bits())
+                    .collect::<Vec<_>>(),
+                b.values.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+            );
+            assert_eq!(
+                a.counts.as_ref().unwrap()[cells.clone()],
+                b.counts.as_ref().unwrap()[..]
+            );
+        }
+    };
+    for smooth in [false, true] {
+        for op in [Operation::Climate, Operation::Anomaly] {
+            for wind in [None, Some([0, 1])] {
+                let v = View {
+                    op,
+                    smooth,
+                    wind,
+                    baseline: [2019, 2020],
+                    ..View::default()
+                };
+                let mut climate = Climate::default();
+                let mut check = |_, _| Ok(());
+                for when in [stamp(2020, 2, 29), stamp(2020, 7, 2)] {
+                    let a = climate.evaluate_rows(
+                        &mut stores,
+                        Some(&mut observed),
+                        &v,
+                        (when, 0),
+                        1..2,
+                        &mut check,
+                    )?;
+                    let b = climate.evaluate_rows(
+                        &mut stores,
+                        Some(&mut observed),
+                        &v,
+                        (when, 0),
+                        0..2,
+                        &mut check,
+                    )?;
+                    let full = climate.evaluate_with_observations(
+                        &mut stores,
+                        Some(&mut observed),
+                        &v,
+                        when,
+                        0,
+                        &mut check,
+                    )?;
+                    compare(&full, &a, 1..2);
+                    compare(&full, &b, 0..2);
+                    let c = climate.evaluate_rows(
+                        &mut stores,
+                        Some(&mut observed),
+                        &v,
+                        (when, 0),
+                        2..3,
+                        &mut check,
+                    )?;
+                    compare(&full, &c, 2..3);
+                }
+                climate.clear();
+            }
+        }
+    }
+    assert!(counters.iter().all(|c| c.full.load(Ordering::Relaxed) > 0));
+    assert!(counters.iter().all(|c| c.rows.load(Ordering::Relaxed) > 0));
+    let mut only_rows = Climate::default();
+    let before: Vec<_> = counters
+        .iter()
+        .map(|c| c.full.load(Ordering::Relaxed))
+        .collect();
+    only_rows.evaluate_rows(
+        &mut stores,
+        Some(&mut observed),
+        &View {
+            op: Operation::Anomaly,
+            wind: Some([0, 1]),
+            baseline: [2019, 2020],
+            ..View::default()
+        },
+        (stamp(2020, 7, 2), 0),
+        1..2,
+        &mut |_, _| Ok(()),
+    )?;
+    assert_eq!(
+        before,
+        counters
+            .iter()
+            .map(|c| c.full.load(Ordering::Relaxed))
+            .collect::<Vec<_>>()
+    );
+    Ok(())
+}
+
+#[test]
+fn partial_smoothing_uses_the_full_grid_block_origin() -> Result<()> {
+    use std::ops::Range;
+
+    struct RowsOnly;
+    impl Reader for RowsOnly {
+        fn read(&mut self, _: usize, _: usize) -> Result<Plane> {
+            panic!("the full grid must not be read")
+        }
+
+        fn read_rows(&mut self, t: usize, _: usize, rows: Range<usize>) -> Result<Option<Plane>> {
+            let values: Vec<_> = rows
+                .flat_map(|y| {
+                    (0..1100).map(move |x| {
+                        if (t + x + y).is_multiple_of(71) {
+                            f32::NAN
+                        } else {
+                            (t as f32 * 0.03 + x as f32 * 0.01 + y as f32).sin()
+                        }
+                    })
+                })
+                .collect();
+            Ok(Some(values.into()))
+        }
+    }
+    let dates: Vec<_> = [2019, 2020]
+        .into_iter()
+        .flat_map(|year| {
+            (0..365).map(move |day| {
+                stamp(year, 1, 1)
+                    .add_seconds(day * 86400, Calendar::NoLeap)
+                    .unwrap()
+            })
+        })
+        .collect();
+    let meta = Meta {
+        name: "t".into(),
+        lon: (0..1100).map(f64::from).collect(),
+        lat: (0..100).map(f64::from).collect(),
+        times: dates.clone().into(),
+        calendar: Calendar::NoLeap,
+        ..Default::default()
+    };
+    let mut store = Store::new(
+        Source {
+            meta,
+            paths: vec![],
+            reader: Box::new(RowsOnly),
+        },
+        None,
+    );
+    store.set_budget(0);
+    let mut stores = [store];
+    let target = Target {
+        var: 0,
+        other: None,
+    };
+    let cycle = Cycle::new(&stores, target, [2019, 2020])?;
+    assert_eq!(BUDGET / (cycle.n * 10), 122);
+    let key = Key {
+        target,
+        z: 0,
+        slot: cycle.slot(dates[103]),
+        smooth: true,
+        rows: Some([5, 6]),
+    };
+    let mut check = |_, _| Ok(());
+    let mut climate = Climate::default();
+    let actual = climate.field(&mut stores, &cycle, key, 64 << 20, true, &mut check)?;
+
+    // 旧実装は全球サイズから16日ブロックを選び、最初の日を原点にする。
+    let first = key.slot / 16 * 16;
+    let origin = Field::mean_rows(&cycle, &mut stores, first, 0, key.rows, &mut check)?;
+    let mut expected = origin.clone();
+    let day_in_block = key.slot - first;
+    for k in day_in_block..day_in_block + TAPS {
+        if k == HALF {
+            continue;
+        }
+        let slot = (first + cycle.days + k - HALF) % cycle.days;
+        let day = Field::mean_rows(&cycle, &mut stores, slot, 0, key.rows, &mut check)?;
+        expected.add_delta(&day, &origin, KERNEL[k - day_in_block]);
+    }
+    assert_eq!(
+        bincode::serialize(&*actual)?,
+        bincode::serialize(&expected)?
+    );
+    Ok(())
+}
+
+#[test]
 fn scan_keeps_every_date_and_cancel_discards_partial_sums() -> Result<()> {
     let dates = [
         stamp(2019, 1, 1),

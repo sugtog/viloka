@@ -113,13 +113,27 @@ impl Sequence {
         z: usize,
         check: &mut impl FnMut() -> Result<()>,
     ) -> Result<Plane> {
+        let plane = self.read_for_display(store, t, z, true, check)?;
+        store.record(t, z, &plane);
+        Ok(plane)
+    }
+
+    pub(crate) fn read_for_display(
+        &mut self,
+        store: &mut Store,
+        t: usize,
+        z: usize,
+        keep: bool,
+        check: &mut impl FnMut() -> Result<()>,
+    ) -> Result<Plane> {
         let cached = |i| store.planes.data.contains_key(&(i, z, None));
         let Some(plane) = self.prefetch(store.reader.as_mut(), t, z, cached, check)? else {
-            return store.read(t, z);
+            return store.read_plane(t, z, keep);
         };
         store.reads += 1;
-        store.planes.put((t, z, None), plane.clone());
-        store.record(t, z, &plane);
+        if keep {
+            store.planes.put((t, z, None), plane.clone());
+        }
         Ok(plane)
     }
 
@@ -142,7 +156,11 @@ impl Sequence {
         // 親は面の受信と集計を担当する。全域の転送は帯域も使うので同時に4面まで。
         let target = self
             .budget
-            .workers(self.queue.len() + 1, (96 << 20) + self.n * 24)
+            .probe(
+                self.queue.len() + 1,
+                (96 << 20) + self.n * 24,
+                self.end.saturating_sub(t) >= 128,
+            )
             .saturating_sub(1)
             .min(4);
         let miss = |at: usize| at < self.end && !cached(at);

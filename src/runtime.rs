@@ -103,9 +103,13 @@ pub(crate) fn pool() {
     let _ = pool.build_global();
 }
 
-// ARCO の時間フィルターを明示したときだけ。メモリを先に確保せず、
-// 隣接時刻で使い続ける入力面の合計を、物理メモリの1/8かつ2 GiB以内にする。
+// メモリを先に確保せず、隣接時刻で使い続ける入力面の合計を、
+// 物理メモリの1/8かつ2 GiB以内にする。
 pub(crate) fn time_cache_limit() -> usize {
+    memory_share().min(2 << 30)
+}
+
+fn memory_share() -> usize {
     static LIMIT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *LIMIT.get_or_init(|| {
         // SAFETY: 引数は sysconf の定義済み定数。負の戻り値は取得失敗。
@@ -134,6 +138,54 @@ pub(crate) fn time_cache_limit() -> usize {
                 .ok()
         })
         .fold(bytes, usize::min);
-        (bytes / 8).min(2 * 1024 * 1024 * 1024)
+        bytes / 8
     })
+}
+
+// 大きな時間窓のために追加で使えるのは、直近の空き容量の1/3まで。
+// 既に保持している面の容量を空き容量からもう一度差し引かない。
+pub(crate) fn window_limit(held: usize) -> usize {
+    with_headroom(held, time_cache_limit())
+}
+
+/// 高解像度の地図で、窓を丸ごと保持できる場合だけ2 GiBを超えて使う。
+/// 物理メモリ・コンテナ上限の1/8と8 GiBのいずれも超えない。
+pub(crate) fn map_limit(held: usize, needed: usize) -> usize {
+    let limit = with_headroom(held, memory_share().min(8 << 30));
+    if needed <= limit {
+        limit
+    } else {
+        limit.min(time_cache_limit())
+    }
+}
+
+fn with_headroom(held: usize, limit: usize) -> usize {
+    let (_, free) = BULK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .idle_capacity();
+    free.map_or(limit.min(128 << 20), |bytes| {
+        limit.min(held.saturating_add(bytes / 3))
+    })
+}
+
+// 長い断面の積算中だけアイドルコアを借りる。通常の描画や明示指定には影響させない。
+pub(crate) fn time_pool() -> Option<rayon::ThreadPool> {
+    if std::env::var_os("RAYON_NUM_THREADS").is_some() {
+        return None;
+    }
+    let (idle, free) = BULK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .idle_capacity();
+    let n = idle.min(24).min(free? / (16 << 20));
+    if n <= rayon::current_num_threads() {
+        return None;
+    }
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(n)
+        .thread_name(|i| format!("viloka-window-{i}"))
+        .start_handler(|_| interactive(false))
+        .build()
+        .ok()
 }

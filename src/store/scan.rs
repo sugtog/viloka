@@ -1,10 +1,11 @@
 //! 親が統計索引を管理し、長い未読区間だけ別プロセスで展開する。
 use super::{
     Stats, Store, disk,
-    point::{EXE, Job, Task},
+    point::{EXE, Job, Task, add_block, codec},
 };
 use crate::{engine::Check, nc::PointBlock, runtime::ReadBudget};
 use anyhow::{Result, ensure};
+use bincode::Options;
 use std::{ops::Range, time::Duration};
 
 pub(super) fn statistics(block: &PointBlock) -> Result<Vec<Stats>> {
@@ -16,10 +17,24 @@ pub(super) fn statistics(block: &PointBlock) -> Result<Vec<Stats>> {
     Ok(out)
 }
 
+pub(super) fn batch_statistics(blocks: &[PointBlock]) -> Result<Vec<Stats>> {
+    let mut out = Vec::new();
+    for block in blocks {
+        out.extend(statistics(block)?);
+    }
+    Ok(out)
+}
+
 impl Store {
     /// 索引にも表示用のメモリにもない、同じファイルの連続した時刻だけを渡す。
     fn missing_block(&mut self, range: Range<usize>, z: usize) -> Result<Option<PointBlock>> {
-        if range.len() < 4
+        // 小さな面は直列読みが速い。大きな面では短いファイルも束ねて展開する。
+        let min = if self.meta.nx().saturating_mul(self.meta.ny()) < 16_384 {
+            4
+        } else {
+            1
+        };
+        if range.len() < min
             || self.planes.data.contains_key(&(range.start, z, None))
             || self.cached_stats(range.start, z)?.is_some()
         {
@@ -28,12 +43,12 @@ impl Store {
         let Some(block) = self.reader.point_block(range.clone(), z, 0, 0)? else {
             return Ok(None);
         };
-        if block.len() < 4 {
+        if block.len() < min {
             return Ok(None);
         }
         for t in range.start + 1..range.start + block.len() {
             if self.planes.data.contains_key(&(t, z, None)) || self.cached_stats(t, z)?.is_some() {
-                if t - range.start < 4 {
+                if t - range.start < min {
                     return Ok(None);
                 }
                 return self.reader.point_block(range.start..t, z, 0, 0);
@@ -54,6 +69,7 @@ impl Store {
         let mut next = times.start;
         let bytes = (96 << 20) + 16 * self.meta.nx() * self.meta.ny();
         let width = (times.len() / 12).clamp(16, 128);
+        let header = codec().serialized_size(&Task::Stats(Vec::new()))? + 16;
         // 子の完了順に関係なく、元の時刻順に集約する。
         for t in times.clone() {
             let mut progress = || check(t - times.start, times.len());
@@ -67,11 +83,25 @@ impl Store {
                 loop {
                     let target = budget.workers(jobs.len().max(1), bytes);
                     while target > 1 && jobs.len() < target && next < times.end {
-                        let range = next..(next + width).min(times.end);
-                        let Some(block) = self.missing_block(range, z)? else {
+                        let end = (next + width).min(times.end);
+                        let mut at = next;
+                        let mut blocks = Vec::new();
+                        let mut size = header;
+                        while at < end {
+                            let Some(block) = self.missing_block(at..end, z)? else {
+                                break;
+                            };
+                            let len = block.len();
+                            ensure!(len > 0 && at + len <= end, "水平面の範囲が不正です");
+                            if !add_block(&mut blocks, &mut size, block)? {
+                                break;
+                            }
+                            at += len;
+                        }
+                        if blocks.is_empty() {
                             break;
-                        };
-                        let job = Job::start(exe, &Task::Stats(block), next)?;
+                        }
+                        let job = Job::start(exe, &Task::Stats(blocks), next)?;
                         next = job.range.end;
                         jobs.push(job);
                     }

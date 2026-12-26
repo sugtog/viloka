@@ -285,8 +285,28 @@ pub(crate) fn slice_rows(
     rows: std::ops::Range<usize>,
     read: &mut dyn FnMut(usize, usize) -> Result<Vec<Layer>>,
 ) -> Result<Vec<Layer>> {
+    let height = rows.len();
+    slice_window(v, fields, areas, rows, false, height, &mut |t, z, _| {
+        read(t, z)
+    })
+}
+
+type TileReader<'a> = dyn FnMut(usize, usize, &std::ops::Range<usize>) -> Result<Vec<Layer>> + 'a;
+
+/// 列も選択順に詰めた入力では、データの添字だけを切り替える。
+/// 面積、座標、積算順、欠測時の有効標本数は元の全格子と共通。
+pub(crate) fn slice_window(
+    v: &View,
+    fields: &[Meta],
+    areas: &[Vec<f64>],
+    rows: std::ops::Range<usize>,
+    packed: bool,
+    height: usize,
+    read: &mut TileReader<'_>,
+) -> Result<Vec<Layer>> {
     let m = &fields[v.var];
     if let Analysis::Integral { axis, bounds } = v.analysis {
+        debug_assert!(!packed || matches!(axis, Axis::Time | Axis::Z));
         ensure!(
             !v.varies(axis) && v.layers().len() == 1,
             "積分する軸と変数を確認してください"
@@ -298,20 +318,25 @@ pub(crate) fn slice_rows(
                 "緯度行が不足しています"
             );
         }
+        let pitch = if packed {
+            select(v, m, Axis::Lon, 1, true)?.len()
+        } else {
+            m.nx()
+        };
         let mut reduced = v.clone();
         reduced.analysis = Analysis::None;
         reduced.picks[axis as usize] = Some(Pick::Point(weights[0].0));
-        let mut projected = |t, z| {
-            let field = integrate(m, &rows, axis, &weights, |i| {
+        let mut projected = |t, z, rows: &std::ops::Range<usize>| {
+            let field = integrate(m, rows, axis, &weights, |i| {
                 let mut planes = match axis {
-                    Axis::Time => read(i, z)?,
-                    Axis::Z => read(t, i)?,
-                    Axis::Lon | Axis::Lat => read(t, z)?,
+                    Axis::Time => read(i, z, rows)?,
+                    Axis::Z => read(t, i, rows)?,
+                    Axis::Lon | Axis::Lat => read(t, z, rows)?,
                 };
                 ensure!(
                     planes.len() == 1
                         && planes[0].var == v.var
-                        && planes[0].values.len() == m.nx() * rows.len()
+                        && planes[0].values.len() == pitch * rows.len()
                         && planes[0]
                             .counts
                             .as_ref()
@@ -322,7 +347,15 @@ pub(crate) fn slice_rows(
             })?;
             Ok(vec![field])
         };
-        let mut out = slice_rows(&reduced, fields, areas, rows.clone(), &mut projected)?;
+        let mut out = slice_window(
+            &reduced,
+            fields,
+            areas,
+            rows.clone(),
+            packed,
+            height,
+            &mut projected,
+        )?;
         let field = &mut out[0];
         let samples = field
             .samples
@@ -395,55 +428,70 @@ pub(crate) fn slice_rows(
         out[0].rows.iter().all(|row| rows.contains(&row.index)),
         "緯度行が不足しています"
     );
+    let pitch = if packed { out[0].cols.len() } else { m.nx() };
     for level in 0..out[0].levels.len() {
         let z = out[0].levels[level].index;
-        for t in &times {
-            let planes = read(t.index, z)?;
-            ensure!(
-                planes.len() == ids.len()
-                    && planes.iter().zip(&ids).all(|(p, &id)| p.var == id
-                        && p.values.len() == m.nx() * rows.len()
-                        && p.counts.as_ref().is_none_or(|c| c.len() == p.values.len())),
-                "水平面の形状・変数が一致しません"
-            );
-            for (src, result) in planes.iter().zip(&mut out) {
-                let field = &mut result.field;
-                if field.years.is_none() && src.years.is_some() {
-                    field.years = src.years;
-                    field.reference_years.clone_from(&src.reference_years);
-                }
-                if src.counts.is_some() && field.counts.is_none() {
-                    field.counts = Some(vec![u16::MAX; size])
-                }
-                let values = Arc::make_mut(&mut field.values);
-                let partner = result.partner.map(|i| &planes[i].values);
-                let z = &result.levels[level];
-                let tz = z.weight * result.durations.get(t.index).copied().unwrap_or(1.);
-                for y in &result.rows {
-                    let start = (y.index - rows.start) * m.nx();
-                    let row = t.offset + z.offset + y.offset;
-                    for x in &result.cols {
-                        let src_i = start + x.index;
-                        let val = src.values[src_i];
-                        let valid = val.is_finite() && partner.is_none_or(|p| p[src_i].is_finite());
-                        let dst = row + x.offset;
-                        if let Some(acc) = &mut result.mean {
-                            if !valid {
-                                continue;
+        // 時間を表示する図では、異なる時刻の出力先は独立する。緯度帯を
+        // 分割しても各出力点への加算順は「層→緯度→経度」のままにする。
+        debug_assert!(height >= rows.len() || v.varies(Axis::Time));
+        for first in rows.clone().step_by(height.max(1)) {
+            let slab = first..(first + height).min(rows.end);
+            for t in &times {
+                let planes = read(t.index, z, &slab)?;
+                ensure!(
+                    planes.len() == ids.len()
+                        && planes.iter().zip(&ids).all(|(p, &id)| p.var == id
+                            && p.values.len() == pitch * slab.len()
+                            && p.counts.as_ref().is_none_or(|c| c.len() == p.values.len())),
+                    "水平面の形状・変数が一致しません"
+                );
+                for (src, result) in planes.iter().zip(&mut out) {
+                    let field = &mut result.field;
+                    if field.years.is_none() && src.years.is_some() {
+                        field.years = src.years;
+                        field.reference_years.clone_from(&src.reference_years);
+                    }
+                    if src.counts.is_some() && field.counts.is_none() {
+                        field.counts = Some(vec![u16::MAX; size])
+                    }
+                    let values = Arc::make_mut(&mut field.values);
+                    let partner = result.partner.map(|i| &planes[i].values);
+                    let z = &result.levels[level];
+                    let tz = z.weight * result.durations.get(t.index).copied().unwrap_or(1.);
+                    let rows_in_slab = if slab == rows {
+                        result.rows.as_slice()
+                    } else {
+                        let lo = result.rows.partition_point(|y| y.index < slab.start);
+                        let hi = result.rows.partition_point(|y| y.index < slab.end);
+                        &result.rows[lo..hi]
+                    };
+                    for y in rows_in_slab {
+                        let start = (y.index - slab.start) * pitch;
+                        let row = t.offset + z.offset + y.offset;
+                        for (col, x) in result.cols.iter().enumerate() {
+                            let src_i = start + if packed { col } else { x.index };
+                            let val = src.values[src_i];
+                            let valid =
+                                val.is_finite() && partner.is_none_or(|p| p[src_i].is_finite());
+                            let dst = row + x.offset;
+                            if let Some(acc) = &mut result.mean {
+                                if !valid {
+                                    continue;
+                                }
+                                // 欠測率の異なる行どうしを同じ重みで再平均しない。
+                                let xy = if result.area.is_empty() {
+                                    x.weight * y.weight
+                                } else {
+                                    result.area[y.index * m.nx() + x.index]
+                                };
+                                acc.add(dst, val as f64, tz * xy);
+                            } else if valid {
+                                values[dst] = val;
                             }
-                            // 欠測率の異なる行どうしを同じ重みで再平均しない。
-                            let xy = if result.area.is_empty() {
-                                x.weight * y.weight
-                            } else {
-                                result.area[y.index * m.nx() + x.index]
-                            };
-                            acc.add(dst, val as f64, tz * xy);
-                        } else if valid {
-                            values[dst] = val;
-                        }
-                        // 単一値の断面では、1年しかなく欠測になった場合も元の年数を残す。
-                        if let (Some(from), Some(to)) = (&src.counts, &mut field.counts) {
-                            to[dst] = to[dst].min(from[src_i]);
+                            // 単一値の断面では、1年しかなく欠測になった場合も元の年数を残す。
+                            if let (Some(from), Some(to)) = (&src.counts, &mut field.counts) {
+                                to[dst] = to[dst].min(from[src_i]);
+                            }
                         }
                     }
                 }
