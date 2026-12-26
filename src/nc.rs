@@ -1,7 +1,7 @@
 //! netCDF の索引作成時は座標と属性だけを取得し、物理量は t, z ごとに読む。
 mod cf;
 mod point;
-mod raw;
+pub(crate) mod raw;
 #[cfg(test)]
 mod tests;
 

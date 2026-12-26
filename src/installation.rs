@@ -10,6 +10,7 @@ use std::{
 use viloka::config::Config;
 
 mod path;
+mod state;
 
 const UNMANAGED: &str = "Viloka の導入記録と実行ファイルが一致しません";
 const CHANGED: &str = "処理中に導入先のファイルが変更されました";
@@ -47,6 +48,42 @@ fn id(meta: &fs::Metadata) -> (u64, u64) {
 }
 
 impl Installation {
+    // 同じユーザーの別の導入先も設定を共有する。片方を残す場合は管理データを保つ。
+    fn check_other(&self) -> Result<()> {
+        let mut candidates = Vec::new();
+        if let Some(home) = env::var_os("HOME") {
+            candidates.push(PathBuf::from(home).join(".local/bin/vl"));
+        }
+        if let Some(path) = env::var_os("PATH") {
+            candidates.extend(env::split_paths(&path).map(|dir| dir.join("vl")));
+        }
+        let current = self.exe.canonicalize()?;
+        for candidate in candidates {
+            let Ok(candidate) = candidate.canonicalize() else {
+                continue;
+            };
+            if candidate == current || !candidate.ends_with("bin/vl") {
+                continue;
+            }
+            let Some(prefix) = candidate.parent().and_then(Path::parent) else {
+                continue;
+            };
+            let receipt = prefix.join("share/viloka/install.cksum");
+            if candidate.is_file()
+                && receipt.symlink_metadata().is_ok_and(|m| m.is_file())
+                && let (Ok(record), Ok(expected)) =
+                    (fs::read_to_string(receipt), record_for(&candidate))
+                && record == expected
+            {
+                anyhow::bail!(
+                    "別の Viloka が導入されています。設定を残すには --keep-data を指定してください。{}",
+                    candidate.display()
+                );
+            }
+        }
+        Ok(())
+    }
+
     pub fn lock() -> Result<Self> {
         let exe = env::current_exe()?;
         ensure!(exe.ends_with("bin/vl"), UNMANAGED);
@@ -102,14 +139,19 @@ impl Installation {
         self.check_files()
     }
 
-    fn remove(&self) -> Result<()> {
+    fn prepare_removal(&self) -> Result<tempfile::TempDir> {
         let share = self.receipt.parent().unwrap();
         let stage = tempfile::Builder::new()
             .prefix(".uninstall-")
             .tempdir_in(share)?;
         // SSH の設定を外す前に、導入記録とコマンド両方のディレクトリを確認する。
         tempfile::NamedTempFile::new_in(self.exe.parent().unwrap())?.close()?;
-        viloka::ssh::uninstall(false)?;
+        self.verify()?;
+        Ok(stage)
+    }
+
+    fn remove(&self, stage: tempfile::TempDir) -> Result<()> {
+        let share = self.receipt.parent().unwrap();
         let saved = stage.path().join("install.cksum");
         self.verify()?;
         fs::rename(&self.receipt, &saved)?;
@@ -126,19 +168,26 @@ impl Installation {
 pub fn help() {
     if Config::messages_in_english() {
         println!(
-            "Remove this installation and its local SSH display setup. Keep settings and data.\nUse --dry-run to preview without making changes."
+            "Remove this installation, SSH display setup, settings, history, saved views and caches.\nUser input files and exported results are kept. Use --keep-data to retain settings and caches.\nUse --dry-run to preview without making changes."
         );
     } else {
         println!(
-            "この端末の Viloka と SSH 自動表示の設定を削除します。個人設定とデータは残します。\n--dry-run で削除対象だけを確認できます。"
+            "この端末の Viloka、SSH 自動表示、設定、履歴、保存した図の設定、キャッシュを削除します。\n入力データと書き出した結果は残します。設定やキャッシュを残す場合は --keep-data を指定します。\n--dry-run で削除対象だけを確認できます。"
         );
     }
 }
 
-pub fn uninstall(dry_run: bool) -> Result<()> {
+pub fn uninstall(dry_run: bool, keep_data: bool) -> Result<()> {
     let en = Config::messages_in_english();
     let installation = Installation::lock()?;
     let exe = &installation.exe;
+    if !keep_data {
+        installation.check_other()?;
+    }
+    let state = (!keep_data).then(state::Purge::plan).transpose()?;
+    let stage = (!dry_run)
+        .then(|| installation.prepare_removal())
+        .transpose()?;
     if dry_run {
         if en {
             println!(
@@ -148,24 +197,25 @@ pub fn uninstall(dry_run: bool) -> Result<()> {
         } else {
             println!("削除対象は {} とその導入記録です。", exe.display());
         }
-        viloka::ssh::uninstall(true)?;
-    } else {
-        installation.remove()?;
     }
-    if let Err(e) = path::clean(exe.parent().unwrap(), dry_run, en) {
-        if en {
-            eprintln!("Could not check or remove the Viloka PATH entry: {e}");
-        } else {
-            eprintln!("Viloka 用の PATH 設定を確認または解除できませんでした。{e}");
-        }
+    // 解除に失敗した場合は実行ファイルと導入記録を残し、再実行できるようにする。
+    viloka::ssh::uninstall(dry_run)?;
+    path::clean(exe.parent().unwrap(), dry_run, en)?;
+    if let Some(state) = state {
+        state.apply(dry_run, en)?;
     }
-    match (dry_run, en) {
-        (true, true) => println!("No changes made. Settings and data will be kept."),
-        (true, false) => println!("変更はありません。個人設定とデータは削除対象外です。"),
-        (false, true) => println!("Uninstalled Viloka. Settings and data were kept."),
-        (false, false) => {
-            println!("Viloka をアンインストールしました。個人設定とデータは残しました。")
+    if let Some(stage) = stage {
+        installation.remove(stage)?;
+    }
+    match (dry_run, en, keep_data) {
+        (true, true, _) => println!("No changes made."),
+        (true, false, _) => println!("変更はありません。"),
+        (false, true, true) => println!("Uninstalled Viloka. Settings and caches were kept."),
+        (false, false, true) => {
+            println!("Viloka をアンインストールしました。設定とキャッシュは残しました。")
         }
+        (false, true, false) => println!("Uninstalled Viloka and removed its managed data."),
+        (false, false, false) => println!("Viloka と管理データをアンインストールしました。"),
     }
     Ok(())
 }

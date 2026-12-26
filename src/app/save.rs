@@ -13,6 +13,9 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+mod data;
+pub(crate) use data::DATA_MESSAGES;
+
 fn codec(f: Format) -> &'static str {
     match f {
         Format::Png => "PNG",
@@ -20,6 +23,9 @@ fn codec(f: Format) -> &'static str {
         Format::H264 => "MP4  /  H.264",
         Format::H265 => "MP4  /  H.265",
         Format::Gif => "GIF",
+        Format::NetCdf => "NetCDF",
+        Format::Grib2 => "GRIB2",
+        Format::Grads => "GrADS (.ctl + .dat)",
     }
 }
 fn code(f: Format) -> String {
@@ -89,7 +95,16 @@ impl Control {
         match id {
             Menu::Save => {
                 let mut rows = vec![];
-                for f in [Format::Png, Format::Pdf].into_iter().chain(formats) {
+                for f in [
+                    Format::Png,
+                    Format::Pdf,
+                    Format::NetCdf,
+                    Format::Grib2,
+                    Format::Grads,
+                ]
+                .into_iter()
+                .chain(formats)
+                {
                     if f.movie()
                         && (self.view.varies(Axis::Time)
                             || self.playback.start >= self.playback.end
@@ -121,6 +136,7 @@ impl Control {
                 pane
             }
             Menu::Batch => self.batch_menu(),
+            Menu::SaveAs(f) if f.data() => self.data_menu(id, f),
             Menu::SaveAs(f) => {
                 let stem = export::stem(m);
                 let filename = format!("{stem}.{}", f.suffix());
@@ -210,16 +226,42 @@ impl Control {
                         (
                             format!(
                                 "{}   {}",
-                                s("別名で保存", "Save as"),
+                                if old.ranges.split.is_some() {
+                                    s("共通名を変更", "Change base name")
+                                } else {
+                                    s("別名で保存", "Save as")
+                                },
                                 new.file_name().unwrap_or_default().to_string_lossy()
                             ),
                             Replace(false),
                         ),
                         (s("戻る", "Back"), Back),
-                        (s("上書き保存", "Overwrite"), Replace(true)),
+                        (
+                            if old.ranges.split.is_some() {
+                                s(
+                                    "同名のファイルをすべて上書き",
+                                    "Overwrite all matching files",
+                                )
+                            } else {
+                                s("上書き保存", "Overwrite")
+                            },
+                            Replace(true),
+                        ),
                     ],
                 );
-                p.hint = self.destination_path(&old.path);
+                p.hint = if old.format.data() {
+                    let label = export::data::label(old, &self.view, m, &old.path)
+                        .unwrap_or_else(|_| self.destination_path(&old.path));
+                    if old.ranges.split.is_some() {
+                        p.title = s(
+                            "分割先に同名のファイルがあります",
+                            "Some output files already exist",
+                        );
+                    }
+                    middle_ellipsis(&label, 60)
+                } else {
+                    self.destination_path(&old.path)
+                };
                 p
             }
             _ => unreachable!(),
@@ -298,6 +340,9 @@ impl Control {
     }
     /// ファイル名があれば、他の設定は保存画面と同じ既定値を使う。
     pub(super) fn save_command(&mut self, rest: &str) -> Result<Effect> {
+        if let Some((format, values)) = self.data_command(rest)? {
+            return self.save_form(Menu::SaveAs(format), &values);
+        }
         let rest = rest.trim();
         let (token, tail) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
         let (kind, path) = if matches!(
@@ -315,7 +360,9 @@ impl Control {
                 Some("gif") => "gif",
                 Some("pdf") => "pdf",
                 Some("png") => "png",
-                _ => anyhow::bail!("save <file.png | file.pdf | file.mp4 | file.gif>"),
+                _ => anyhow::bail!(
+                    "save <file.nc | file.grib2 | file.ctl | file.png | file.pdf | file.mp4 | file.gif>"
+                ),
             };
             (kind, rest)
         };
@@ -355,6 +402,9 @@ impl Control {
             return Ok(Effect::Idle);
         }
         let Menu::SaveAs(f) = id else { unreachable!() };
+        if f.data() {
+            return self.save_data_form(f, values);
+        }
         ensure!(!values[0].is_empty(), "保存ファイル名を確認してください");
         let mut path = self.folder().join(&values[0]);
         if path.extension().is_none() {
@@ -392,15 +442,42 @@ impl Control {
             movie_size: cfg.movie_size,
             overwrite: false,
             batch: None,
+            ranges: Default::default(),
         }))
+    }
+}
+
+pub(super) enum Page {
+    Picture(Arc<Frame>),
+    Values(Vec<crate::model::Plane>, bool),
+}
+
+fn scope(spec: &Save, en: bool) -> String {
+    if !spec.format.data() {
+        return String::new();
+    }
+    let r = &spec.ranges;
+    if r.lon.is_none() && r.lat.is_none() && r.time.is_none() && r.level.is_none() {
+        tr(
+            en,
+            "（表示範囲の全格子）",
+            " (all grid points in the current view)",
+        )
+    } else {
+        tr(
+            en,
+            "（指定範囲、未指定の軸は表示どおり）",
+            " (current view except for specified ranges)",
+        )
     }
 }
 
 pub(super) struct Writing {
     pub spec: Save,
     pub dialogs: Vec<Panel>,
+    sent: usize,
     pub events: Receiver<Reply>,
-    pub feed: Sender<Arc<Frame>>,
+    pub feed: Sender<Page>,
     cancel: Arc<AtomicBool>,
     worker: Option<std::thread::JoinHandle<()>>,
 }
@@ -426,7 +503,12 @@ impl App {
             .picture
             .as_ref()
             .context("表示する図がありません")?;
-        let remote = self.c.remote_save;
+        // 同じ端末で複数時刻・層を保存するときは、画面との往復を挟まず連続して書く。
+        let at_reader = self.c.remote_save
+            || (spec.format.data()
+                && !self.c.info.remote
+                && spec.ranges.frames(&self.c.view).count() > 1);
+        let range = scope(&spec, self.c.english());
         self.playing = None;
         self.id += 1;
         let id = self.id;
@@ -435,17 +517,20 @@ impl App {
         let mut task = Writing {
             spec: spec.clone(),
             dialogs: vec![],
+            sent: 0,
             events,
             feed,
             cancel: Arc::new(AtomicBool::new(false)),
             worker: None,
         };
-        if remote {
+        if at_reader {
             self.client
                 .tx
                 .send(Request::Save(id, self.c.view.clone(), spec))?;
         } else {
-            if let Some(other) = export::alternative(&spec)? {
+            if let Some(other) =
+                export::data::alternative_for_view(&spec, &self.c.view, self.c.m())?
+            {
                 self.c.conflict = Some((spec, other));
                 self.c.open(Menu::Conflict);
                 return Ok(());
@@ -453,18 +538,60 @@ impl App {
             let keep = task.cancel.clone();
             let frame = picture.frame.clone();
             let info = picture.info.clone();
+            let view = self.c.view.clone();
             task.worker = Some(std::thread::spawn(move || {
                 let current = || {
                     ensure!(!keep.load(Ordering::Acquire), "保存を中止しました");
                     Ok(())
                 };
-                let mut fetch = |t| {
+                let request = |t| -> Result<Page> {
                     current()?;
                     tx.send(Reply::Need(id, t))?;
                     wake();
                     Ok(rx.recv()?)
                 };
-                let result = if spec.batch.is_some() {
+                let mut fetch = |t| match request(t)? {
+                    Page::Picture(f) => Ok(f),
+                    Page::Values(..) => anyhow::bail!("保存する格子の形状が一致しません"),
+                };
+                let result = if spec.format.data() {
+                    export::data::write_checked(
+                        &spec,
+                        &view,
+                        &info.fields,
+                        |i, len| match request(i)? {
+                            Page::Values(layers, true) => Ok(layers),
+                            Page::Values(mut fields, false) => {
+                                ensure!(
+                                    fields.len() == view.layers().len(),
+                                    "保存する格子の形状が一致しません"
+                                );
+                                loop {
+                                    current()?;
+                                    let Page::Values(parts, last) = rx.recv()? else {
+                                        anyhow::bail!("保存する格子の形状が一致しません")
+                                    };
+                                    ensure!(
+                                        parts.len() == fields.len(),
+                                        "保存する格子の形状が一致しません"
+                                    );
+                                    for (out, chunk) in fields.iter_mut().zip(parts) {
+                                        ensure!(
+                                            out.len() + chunk.len() <= len,
+                                            "保存する格子の形状が一致しません"
+                                        );
+                                        Arc::make_mut(out).extend_from_slice(&chunk);
+                                    }
+                                    if last {
+                                        break Ok(fields);
+                                    }
+                                }
+                            }
+                            Page::Picture(f) => spec.ranges.extract(&f, &info.fields[view.var]),
+                        },
+                        &current,
+                    )
+                } else if spec.batch.is_some() {
                     export::batch_checked(&spec, &frame.view, &info.fields, fetch, &current)
                 } else if spec.format.movie() {
                     crate::movie::write_checked(&spec, &info.fields, &mut fetch, &current)
@@ -490,15 +617,20 @@ impl App {
             self.c.english(),
             "保存中: Ctrl+C で中止",
             "Saving: Ctrl+C to cancel",
-        );
+        ) + &range;
         Ok(())
     }
     pub fn movie_frame(&mut self, t: usize) -> Result<()> {
         let task = self
             .writing
-            .as_ref()
+            .as_mut()
             .context("保存ファイル名を確認してください")?;
-        let (v, index, count) = if let Some(batch) = task.spec.batch {
+        let data = task.spec.format.data();
+        let (v, index, count) = if let Some(batch) = task
+            .spec
+            .batch
+            .or_else(|| data.then(|| task.spec.ranges.frames(&self.c.view)))
+        {
             (
                 batch.view(&self.c.view, self.c.m(), t)?,
                 t + 1,
@@ -512,18 +644,52 @@ impl App {
             commands::at(&mut v, self.c.m(), Axis::Time, t)?;
             (v, t + 1 - p.start, p.end + 1 - p.start)
         };
+        let index = if data {
+            task.sent += 1;
+            task.sent
+        } else {
+            index
+        };
         self.c.notice = format!(
             "{}   {index} / {count}",
             tr(self.c.english(), "保存中", "Saving")
         );
-        if let Some(frame) = self.cache.get(&v).filter(|f| f.display.is_none()) {
-            task.feed.send(frame)?
+        if let Some(frame) = self.cache.get(&v).filter(|f| {
+            f.display.is_none()
+                && !(data
+                    && self.c.cloud()
+                    && (v.wind.is_some() || crate::engine::regional_display(&v)))
+        }) {
+            task.feed.send(Page::Picture(frame))?
+        } else if data {
+            self.client
+                .tx
+                .send(Request::Data(self.id, v, task.spec.ranges))?
         } else {
             self.client.tx.send(Request::Fetch(self.id, v))?
         }
         Ok(())
     }
     pub fn saved(&mut self, path: String) {
+        let range = self
+            .writing
+            .as_ref()
+            .map(|w| scope(&w.spec, self.c.english()))
+            .unwrap_or_default();
+        let path = self
+            .writing
+            .as_ref()
+            .filter(|w| w.spec.format.data())
+            .and_then(|w| {
+                export::data::label(
+                    &w.spec,
+                    &self.c.view,
+                    self.c.m(),
+                    std::path::Path::new(&path),
+                )
+                .ok()
+            })
+            .unwrap_or(path);
         let batch = self.writing.as_ref().and_then(|task| task.spec.batch);
         self.writing = None;
         self.busy = false;
@@ -541,7 +707,7 @@ impl App {
             }
         } else {
             format!(
-                "{}    {path}",
+                "{}{range}    {path}",
                 tr(self.c.english(), "保存しました", "Saved")
             )
         };

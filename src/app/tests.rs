@@ -111,6 +111,18 @@ impl Session {
         for req in self.server.rx.try_iter() {
             if let Request::Scale(key, bounds) = req {
                 self.engine.remember_bounds(key, *bounds);
+            } else if let Request::Data(id, v, ranges) = req {
+                let values = self.engine.data_values(&v, ranges, &mut |_, _| Ok(()))?;
+                sent.push(Reply::Data(id, values, true));
+            } else if let Request::Save(id, v, spec) = req {
+                sent.push(crate::service::save(
+                    &mut self.engine,
+                    id,
+                    &v,
+                    &spec,
+                    &self.server.tx,
+                    &std::sync::atomic::AtomicU64::new(id),
+                )?);
             } else if let Request::Fetch(id, v) = req {
                 let f = self.engine.frame_source(&v, None, &mut |_, _| Ok(()))?;
                 if v.layers()
@@ -200,6 +212,73 @@ impl Session {
         let file = std::fs::File::create(std::path::Path::new(&dir).join(format!("{name}.png")))?;
         crate::export::png(&img, 96, file)
     }
+}
+
+#[test]
+fn data_form_exports_the_visible_grid_or_an_explicit_range_without_changing_the_plot() -> Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let mut s = Session::new()?;
+    s.wait()?;
+    s.command("region 120 150 25 55")?;
+    let original = s.app.c.view.clone();
+    s.keys([Ctrl('s')])?;
+    s.snapshot("export-menu")?;
+    s.click_row(2)?;
+    assert_eq!(
+        s.app.c.panels.last().unwrap().id,
+        Menu::SaveAs(crate::view::Format::NetCdf)
+    );
+    assert!(s.app.c.prompt(1).note.contains("現在の表示範囲"));
+    s.snapshot("export-grid")?;
+    let path = dir.path().join("clipped.nc");
+    s.keys([Paste(path.to_string_lossy().into())])?;
+    s.click_row(usize::MAX)?;
+    s.wait()?;
+    let src = crate::open_file(&path)?.remove(0);
+    let m = s.app.c.m();
+    assert_eq!(
+        src.meta.lon,
+        m.lon
+            .iter()
+            .copied()
+            .filter(|x| (120.0..=150.0).contains(x))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        src.meta.lat,
+        m.lat
+            .iter()
+            .copied()
+            .filter(|x| (25.0..=55.0).contains(x))
+            .collect::<Vec<_>>()
+    );
+    assert!(s.app.c.notice.contains("表示範囲"));
+    s.app.c.config.language = "en".into();
+    s.event(Event::Dark(true))?;
+    s.wait_theme(true)?;
+    s.keys([Ctrl('s')])?;
+    s.click_row(2)?;
+    s.snapshot("export-grid-en")?;
+    let path = dir.path().join("extended.nc");
+    s.keys([
+        Paste(path.to_string_lossy().into()),
+        Tab,
+        Paste("60:90".into()),
+        Tab,
+        Paste("0:25".into()),
+        Tab,
+        Paste("#1:#3".into()),
+        Tab,
+        Paste("#1:#2".into()),
+    ])?;
+    s.click_row(usize::MAX)?;
+    s.wait()?;
+    let src = crate::open_file(&path)?.remove(0);
+    assert_eq!((src.meta.nt(), src.meta.nz()), (3, 2));
+    assert!(src.meta.lon.iter().all(|x| (60.0..=90.0).contains(x)));
+    assert_eq!(s.app.c.view, original);
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]

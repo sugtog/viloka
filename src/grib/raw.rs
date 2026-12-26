@@ -240,13 +240,18 @@ impl Stream {
             self.api.check(code, c"GRIB")?;
             return Ok(None);
         }
-        Ok(Some(Handle { api: self.api, p }))
+        Ok(Some(Handle {
+            api: self.api,
+            p,
+            fd: unsafe { libc::fileno(self.fp) },
+        }))
     }
 }
 
 pub(super) struct Handle<'a> {
     api: &'a Api,
     p: Ptr,
+    fd: c_int,
 }
 impl Drop for Handle<'_> {
     fn drop(&mut self) {
@@ -257,6 +262,13 @@ impl Drop for Handle<'_> {
 }
 
 impl Handle<'_> {
+    pub(super) fn local(&self) -> Result<Option<super::viloka::Local>> {
+        // 通常の GRIB には Viloka のローカル節がないため、追加のファイル読み取りを省く。
+        if self.long(c"centre")? != 65535 || self.long(c"edition")? != 2 {
+            return Ok(None);
+        }
+        super::viloka::read(self.fd, self.offset()?)
+    }
     pub fn offset(&self) -> Result<off_t> {
         let mut n = 0;
         self.api.check(

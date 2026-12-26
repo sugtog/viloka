@@ -31,7 +31,7 @@ fn launch(args: Vec<String>, code: &mut u8) -> Result<()> {
         let base = cfg.index_base;
         let end = base + 7;
         println!(
-            "vl PATH...\nvl -d [VAR,...] DATASET\nvl -g era5 [VAR,...] [all|final|TIME|START..END]\n\n  vl t.nc\n  vl 'era5_{{u,v,t}}_*.nc'\n  vl -d era5\n  vl -d t era5\n  vl -g era5\n  vl -g era5 q,u,v all\n  vl -g era5 q,u,v 2022-12-31T00:00Z..2023-01-01T00:00Z\n  vl host:/data/t.nc\n  vl host: -d era5\n  vl update [--dry-run]\n  vl uninstall [--dry-run]\n  vl setup HOST [--remove] [--dry-run]\n  vl attach HOST\n"
+            "vl PATH...\nvl -d [VAR,...] DATASET\nvl -g era5 [VAR,...] [all|final|TIME|START..END]\n\n  vl t.nc\n  vl 'era5_{{u,v,t}}_*.nc'\n  vl -d era5\n  vl -d t era5\n  vl -g era5\n  vl -g era5 q,u,v all\n  vl -g era5 q,u,v 2022-12-31T00:00Z..2023-01-01T00:00Z\n  vl host:/data/t.nc\n  vl host: -d era5\n  vl update [--dry-run]\n  vl uninstall [--dry-run] [--keep-data]\n  vl setup HOST [--remove] [--dry-run]\n  vl attach HOST\n"
         );
         if cfg.english() {
             println!(
@@ -45,6 +45,9 @@ fn launch(args: Vec<String>, code: &mut u8) -> Result<()> {
   proj                 Choose a projection (Ctrl+G)
   proj platecarree     Switch directly to PlateCarree
   save figure.png      Save a still image
+  save result.nc       Save grid values in the current view (.nc, .grib2 or .ctl)
+  save result.nc region 120 150 25 55 time #{base}:#{end} lev 1000:700
+  save q.nc time all split month    Split by year, month or day
   lon 60 150           Show 60–150°E
   lev 850              Select 850 hPa
   time #{base}              First time in the opened period
@@ -74,6 +77,9 @@ fn launch(args: Vec<String>, code: &mut u8) -> Result<()> {
   proj                   地図投影の一覧を開く（Ctrl+G）
   proj platecarree       PlateCarree に直接変更
   save figure.png        静止画を保存
+  save result.nc         表示範囲の全格子を保存（.nc、.grib2、.ctl）
+  save result.nc region 120 150 25 55 time #{base}:#{end} lev 1000:700
+  save q.nc time all split month    年・月・日ごとに分割（例は月別）
   lon 60 150             東経60〜150°を表示
   lev 850                850 hPa に移動
   time #{base}                開いた期間の先頭に移動
@@ -98,26 +104,38 @@ fn launch(args: Vec<String>, code: &mut u8) -> Result<()> {
         println!("Viloka {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
-    if matches!(name, "update" | "uninstall") {
+    if name == "uninstall" {
+        *code = 2;
+        if args.len() == 2 && matches!(args[1].as_str(), "--help" | "-h") {
+            println!("vl uninstall [--dry-run] [--keep-data]");
+            installation::help();
+            return Ok(());
+        }
+        let mut dry_run = false;
+        let mut keep_data = false;
+        for flag in &args[1..] {
+            match flag.as_str() {
+                "--dry-run" if !dry_run => dry_run = true,
+                "--keep-data" if !keep_data => keep_data = true,
+                _ => anyhow::bail!("vl uninstall [--dry-run] [--keep-data]"),
+            }
+        }
+        *code = 1;
+        return installation::uninstall(dry_run, keep_data);
+    }
+    if name == "update" {
         *code = 2;
         let dry_run = match &args[1..] {
             [] => false,
             [flag] if flag == "--dry-run" => true,
             [flag] if flag == "--help" || flag == "-h" => {
                 println!("vl {name} [--dry-run]");
-                if name == "uninstall" {
-                    installation::help();
-                }
                 return Ok(());
             }
             _ => anyhow::bail!("vl {name} [--dry-run]"),
         };
         *code = 1;
-        return if name == "uninstall" {
-            installation::uninstall(dry_run)
-        } else {
-            update::run(dry_run)
-        };
+        return update::run(dry_run);
     }
     if args.len() == 1 && name == "__point" {
         return viloka::engine::point_worker();

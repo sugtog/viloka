@@ -661,6 +661,119 @@ impl Engine {
         }
         Tile::new(&self.frame(v, check)?, point)
     }
+    // 保存する数値に配色のための統計走査は不要。計算と単位変換は描画と共通。
+    pub(crate) fn data_values(
+        &mut self,
+        v: &View,
+        ranges: crate::export::DataRange,
+        check: &mut Check<'_>,
+    ) -> Result<Vec<crate::model::Plane>> {
+        self.prepare(v)?;
+        crate::units::validate(&self.info.fields[v.var], v)?;
+        check(0, 1)?;
+        if horizontal(v) && !v.analysis.derived() && v.op == Operation::Raw && !v.filters.active() {
+            let ids = v.layers();
+            let m = &self.info.fields[v.var];
+            let cloud = crate::cloud::requested(&self.args);
+            let layers = ranges.read_map(v, m, |rows| {
+                raw_layers_in_band(
+                    &mut self.stores,
+                    &self.periods,
+                    &ids,
+                    v.t,
+                    v.z,
+                    cloud,
+                    (rows.len() != m.ny()).then_some((&rows, &ids)),
+                )
+            })?;
+            let mut frame = Frame {
+                view: v.clone(),
+                layers,
+                ..Default::default()
+            };
+            crate::units::apply(&self.info.fields, &mut frame)?;
+            check(0, 1)?;
+            return Ok(frame.layers.into_iter().map(|layer| layer.values).collect());
+        }
+        let m = &self.info.fields[v.var];
+        let cached = self.retained.get(v, m);
+        // 未計算の単純な時間断面は出力する範囲だけ読む。時間フィルター、
+        // 数式、微分等の入力範囲は変えず、既に得た断面を最優先する。
+        if cached.is_none()
+            && v.varies(Axis::Time)
+            && v.op == Operation::Raw
+            && !v.analysis.derived()
+            && !v.filters.active()
+            && v.resample.is_none()
+        {
+            let times = ranges.indices(v, m, Axis::Time)?;
+            if times.len() < m.nt() {
+                let offset = v.time_limits.map_or(0, |[first, _]| first);
+                let mut limited = v.clone();
+                limited.time_limits = Some([offset + times.start, offset + times.end - 1]);
+                limited.t = v.t.clamp(times.start, times.end - 1) - times.start;
+                limited.picks[Axis::Time as usize] = None;
+                limited.zoom[Axis::Time as usize] = None;
+                let subset = crate::export::DataRange {
+                    time: None,
+                    ..ranges
+                };
+                let values = self.data_values(&limited, subset, check);
+                self.prepare(v)?;
+                return values;
+            }
+            if v.varies(Axis::Z) && v.layers().len() == 1 {
+                let levels = ranges.indices(v, m, Axis::Z)?;
+                if levels.len() < m.nz() {
+                    let mut line = View {
+                        axes: [Axis::Time, Axis::Z],
+                        series: true,
+                        ..v.clone()
+                    };
+                    line.picks[Axis::Z as usize] = None;
+                    line.zoom[Axis::Z as usize] = None;
+                    let subset = crate::export::DataRange {
+                        level: None,
+                        ..ranges
+                    };
+                    let nz = levels.len();
+                    let mut out = vec![0.; times.len() * nz];
+                    for (j, z) in levels.enumerate() {
+                        line.z = z;
+                        let column = self.data_values(&line, subset, check)?;
+                        for (row, &x) in out.chunks_exact_mut(nz).zip(column[0].iter()) {
+                            row[j] = x;
+                        }
+                    }
+                    return Ok(vec![out.into()]);
+                }
+            }
+        }
+        let mut frame = Frame {
+            view: v.clone(),
+            dims: self.dims(v),
+            layers: match cached {
+                Some(layers) => layers,
+                None => self.frame_values(v, check, false)?,
+            },
+            ..Frame::default()
+        };
+        let selected = ranges.extract(&frame, &self.info.fields[v.var])?;
+        frame.layers = v
+            .layers()
+            .into_iter()
+            .zip(selected)
+            .map(|(var, values)| Layer {
+                var,
+                values,
+                ..Default::default()
+            })
+            .collect();
+        crate::units::apply(&self.info.fields, &mut frame)?;
+        check(0, 1)?;
+        Ok(frame.layers.into_iter().map(|l| l.values).collect())
+    }
+
     pub(crate) fn frame_for(
         &mut self,
         v: &View,

@@ -590,8 +590,187 @@ fn without_display_blocks(config: &str, display: &Path) -> Result<(String, usize
 #[derive(Default)]
 struct Removed {
     service: Option<PathBuf>,
+    enabled: Option<PathBuf>,
     config: Option<PathBuf>,
-    preserved: Option<PathBuf>,
+    sockets: Vec<PathBuf>,
+    dirs: Vec<PathBuf>,
+}
+
+// リンク先が消えていても、サービス定義への相対パスを比較できる。
+#[cfg(any(target_os = "linux", test))]
+fn lexical(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut result = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                result.pop();
+            }
+            _ => result.push(component.as_os_str()),
+        }
+    }
+    result
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn enabled_link(unit: &Path) -> Result<Option<PathBuf>> {
+    let dir = unit
+        .parent()
+        .context("保存先がありません")?
+        .join("default.target.wants");
+    match fs::symlink_metadata(&dir) {
+        Ok(meta) => ensure!(
+            meta.is_dir() && meta.uid() == unsafe { libc::geteuid() },
+            "{} はこの Viloka の管理下と確認できないため変更しません。",
+            dir.display()
+        ),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    }
+    let link = dir.join("viloka-display.service");
+    match fs::symlink_metadata(&link) {
+        Ok(meta) => {
+            ensure!(
+                meta.is_symlink() && meta.uid() == unsafe { libc::geteuid() },
+                "{} はこの Viloka の管理下と確認できないため変更しません。",
+                link.display()
+            );
+            let target = fs::read_link(&link)?;
+            let target = if target.is_absolute() {
+                target
+            } else {
+                dir.join(target)
+            };
+            ensure!(
+                lexical(&target) == lexical(unit),
+                "{} はこの Viloka の管理下と確認できないため変更しません。",
+                link.display()
+            );
+            Ok(Some(link))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn remove_enabled_link(unit: &Path) -> Result<()> {
+    if let Some(link) = enabled_link(unit)? {
+        fs::remove_file(link)?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn check_missing_launchd(unit: &Path) -> Result<()> {
+    check_missing_launchd_with(unit, Path::new("launchctl"))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn check_missing_launchd_with(unit: &Path, launchctl: &Path) -> Result<()> {
+    match fs::symlink_metadata(unit) {
+        Ok(_) => return Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    let target = format!("gui/{}/org.viloka.display", unsafe { libc::geteuid() });
+    let output = Command::new(launchctl).args(["print", &target]).output()?;
+    if output.status.code() == Some(113) {
+        return Ok(());
+    }
+    checked(output, "vl の待受の確認")?;
+    bail!(
+        "サービス定義がありません。登録中の Viloka 表示サービスを確認してください。{}",
+        unit.display()
+    );
+}
+
+// 転送用ディレクトリの生成物だけを列挙する。リンク先や未知のファイルはたどらない。
+fn socket_files(dir: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
+    if let Some(parent) = dir.parent() {
+        match fs::symlink_metadata(parent) {
+            Ok(meta) => ensure!(
+                meta.is_dir() && meta.uid() == unsafe { libc::geteuid() },
+                "本人が所有する通常のディレクトリを確認してください。{}",
+                parent.display()
+            ),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((vec![], vec![])),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    let meta = match fs::symlink_metadata(dir) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((vec![], vec![])),
+        Err(e) => return Err(e.into()),
+    };
+    ensure!(
+        meta.is_dir() && meta.uid() == unsafe { libc::geteuid() },
+        "本人が所有する通常のディレクトリを確認してください。{}",
+        dir.display()
+    );
+    let mut files = Vec::new();
+    let mut dirs = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let meta = fs::symlink_metadata(&path)?;
+        let socket = name == "display"
+            || ["in-", "r-", "p-"]
+                .iter()
+                .any(|p| name.strip_prefix(p).is_some_and(valid_id));
+        let route = name
+            .strip_prefix("s-")
+            .and_then(|s| s.split_once('-'))
+            .is_some_and(|(client, id)| valid_id(client) && valid_id(id));
+        let attach = name.strip_prefix("a-").is_some_and(valid_id);
+        if socket || route || attach {
+            ensure!(
+                meta.uid() == unsafe { libc::geteuid() },
+                "本人が所有する通常のディレクトリを確認してください。{}",
+                path.display()
+            );
+            if socket {
+                ensure!(
+                    meta.file_type().is_socket(),
+                    "転送先が Unix ソケットではありません"
+                );
+                files.push(path);
+            } else if route {
+                ensure!(
+                    meta.is_file(),
+                    "本人が所有する通常のファイルだけを変更できます。{}",
+                    path.display()
+                );
+                files.push(path);
+            } else {
+                ensure!(
+                    meta.is_dir(),
+                    "本人が所有する通常のディレクトリを確認してください。{}",
+                    path.display()
+                );
+                let link = path.join("link");
+                for child in fs::read_dir(&path)? {
+                    let child = child?;
+                    let m = fs::symlink_metadata(child.path())?;
+                    ensure!(
+                        child.file_name() == "link"
+                            && m.file_type().is_socket()
+                            && m.uid() == unsafe { libc::geteuid() },
+                        EDITED
+                    );
+                }
+                if link.exists() || fs::symlink_metadata(&link).is_ok() {
+                    files.push(link);
+                }
+                dirs.push(path);
+            }
+        }
+    }
+    dirs.push(dir.to_owned());
+    Ok((files, dirs))
 }
 
 fn uninstall_at(
@@ -604,35 +783,24 @@ fn uninstall_at(
         .to_str()
         .context("vl の実行パスが UTF-8 ではありません")?;
     let (service_path, expected) = service(home, exe);
-    let before = match fs::symlink_metadata(&service_path) {
-        Ok(meta) if meta.is_file() && meta.uid() == unsafe { libc::geteuid() } => {
-            fs::read_to_string(&service_path)?
+    let service_present = match fs::symlink_metadata(&service_path) {
+        Ok(meta) => {
+            ensure!(
+                meta.is_file()
+                    && meta.uid() == unsafe { libc::geteuid() }
+                    && fs::read_to_string(&service_path)? == expected,
+                "{} はこの Viloka の管理下と確認できないため変更しません。",
+                service_path.display()
+            );
+            true
         }
-        Ok(_) => {
-            return Ok(Removed {
-                preserved: Some(service_path),
-                ..Default::default()
-            });
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            // サービス定義がなければ、別の PREFIX の登録かどうかは判別できない。
-            let config = home.join(".ssh/config");
-            let mut removed = Removed::default();
-            if config.is_file()
-                && fs::read_to_string(&config).is_ok_and(|s| s.contains("# >>> vl ssh "))
-            {
-                removed.preserved = Some(config);
-            }
-            return Ok(removed);
-        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
         Err(e) => return Err(e.into()),
     };
-    if before != expected {
-        return Ok(Removed {
-            preserved: Some(service_path),
-            ..Default::default()
-        });
-    }
+    #[cfg(target_os = "linux")]
+    let enabled = enabled_link(&service_path)?;
+    #[cfg(not(target_os = "linux"))]
+    let enabled = None;
     let config = home.join(".ssh/config");
     let display = home.join(".cache/viloka/ssh/display");
     let original = match fs::symlink_metadata(&config) {
@@ -640,10 +808,8 @@ fn uninstall_at(
             fs::read_to_string(&config)?
         }
         Ok(_) => {
-            // 通常のシンボリックリンクには触れない。登録があれば手動で確認してもらう。
             ensure!(
-                !config.is_file()
-                    || !fs::read_to_string(&config).is_ok_and(|s| s.contains("# >>> vl ssh ")),
+                !config.is_file() || !fs::read_to_string(&config)?.contains("# >>> vl ssh "),
                 "SSH 設定を変更できません。登録を手動で確認してください。{}",
                 config.display()
             );
@@ -653,33 +819,85 @@ fn uninstall_at(
         Err(e) => return Err(e.into()),
     };
     let (updated, count) = without_display_blocks(&original, &display)?;
+    let (sockets, dirs) = socket_files(display.parent().unwrap())?;
+    // サービスがないとき、稼働中の別プロセスのソケットを解除しない。
+    if !dry_run && !service_present && sockets.contains(&display) {
+        ensure!(
+            UnixStream::connect(&display).is_err(),
+            "{} はこの Viloka の管理下と確認できないため変更しません。",
+            display.display()
+        );
+    }
     let removed = Removed {
-        service: Some(service_path.clone()),
+        service: service_present.then_some(service_path.clone()),
+        enabled,
         config: (count > 0).then_some(config.clone()),
-        preserved: None,
+        sockets,
+        dirs,
     };
     if dry_run {
         return Ok(removed);
     }
-    ensure!(
-        previous(&service_path)? == before,
-        "待受の設定が変わりました"
-    );
     if count > 0 {
         replace(&config, &original, &updated)?;
     }
-    // 待受の解除に失敗したら SSH 登録を戻す。並行した手編集は上書きしない。
     let result = (|| -> Result<()> {
-        ensure!(
-            previous(&service_path)? == before,
-            "待受の設定が変わりました"
-        );
-        stop(&service_path)?;
-        ensure!(
-            previous(&service_path)? == before,
-            "待受の設定が変わりました"
-        );
-        fs::remove_file(&service_path)?;
+        if service_present {
+            ensure!(
+                previous(&service_path)? == expected,
+                "待受の設定が変わりました"
+            );
+            stop(&service_path)?;
+            ensure!(
+                previous(&service_path)? == expected,
+                "待受の設定が変わりました"
+            );
+        }
+        #[cfg(target_os = "linux")]
+        if removed.enabled.is_some() {
+            // systemctl disable が既に消していても安全に再確認できる。
+            remove_enabled_link(&service_path)?;
+        }
+        // サービスを停止してから転送口と接続情報を消す。
+        for path in &removed.sockets {
+            if path == &display {
+                remove_stale(path)?;
+                ensure!(
+                    fs::symlink_metadata(path).is_err(),
+                    "{} は使用中です。",
+                    path.display()
+                );
+            } else {
+                match fs::symlink_metadata(path) {
+                    Ok(meta) => {
+                        ensure!(
+                            meta.uid() == unsafe { libc::geteuid() }
+                                && (meta.is_file() || meta.file_type().is_socket()),
+                            EDITED
+                        );
+                        fs::remove_file(path)?;
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                    Err(e) => return Err(e.into()),
+                }
+            }
+        }
+        for dir in &removed.dirs {
+            match fs::remove_dir(dir) {
+                Ok(()) => (),
+                Err(e)
+                    if e.kind() == io::ErrorKind::NotFound
+                        || e.kind() == io::ErrorKind::DirectoryNotEmpty => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        if service_present {
+            ensure!(
+                previous(&service_path)? == expected,
+                "待受の設定が変わりました"
+            );
+            fs::remove_file(&service_path)?;
+        }
         Ok(())
     })();
     if let Err(e) = result {
@@ -688,14 +906,33 @@ fn uninstall_at(
         }
         return Err(e);
     }
-    remove_stale(&display)?;
     Ok(removed)
 }
 
 pub(super) fn uninstall(dry_run: bool) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    if !dry_run {
+        let exe = env::current_exe()?;
+        let (path, _) = service(
+            &home()?,
+            exe.to_str()
+                .context("vl の実行パスが UTF-8 ではありません")?,
+        );
+        check_missing_launchd(&path)?;
+    }
     let removed = uninstall_at(&home()?, &env::current_exe()?, dry_run, |path| {
         service_action(path, false)
     })?;
+    if let Some(path) = removed.enabled {
+        if crate::config::Config::messages_in_english() {
+            println!("Remove Viloka service link at {}", path.display());
+        } else {
+            println!(
+                "Viloka のサービス登録リンクを削除します。{}",
+                path.display()
+            );
+        }
+    }
     if let Some(path) = removed.service {
         println!(
             "{}",
@@ -714,14 +951,12 @@ pub(super) fn uninstall(dry_run: bool) -> Result<()> {
             ))
         );
     }
-    if let Some(path) = removed.preserved {
-        eprintln!(
-            "{}",
-            localized(&format!(
-                "{} はこの Viloka の管理下と確認できないため変更しません。",
-                path.display()
-            ))
-        );
+    for path in removed.sockets {
+        if crate::config::Config::messages_in_english() {
+            println!("Remove Viloka SSH state at {}", path.display());
+        } else {
+            println!("Viloka の SSH 接続情報を削除します。{}", path.display());
+        }
     }
     Ok(())
 }
@@ -947,10 +1182,9 @@ mod tests {
         fs::create_dir_all(unit.parent().unwrap())?;
         let edited = block("sky", ID, &info, &display)?.replace("RequestTTY yes", "RequestTTY no");
         fs::write(&config, &edited)?;
-        let orphan = uninstall_at(home, &exe, false, |_| panic!("stopped a missing service"))?;
-        assert_eq!(orphan.preserved.as_ref(), Some(&config));
+        assert!(uninstall_at(home, &exe, false, |_| panic!("stopped a missing service")).is_err());
         fs::write(&unit, "another service")?;
-        uninstall_at(home, &exe, false, |_| panic!("stopped a foreign service"))?;
+        assert!(uninstall_at(home, &exe, false, |_| panic!("stopped a foreign service")).is_err());
         assert_eq!(fs::read_to_string(&unit)?, "another service");
         assert_eq!(fs::read_to_string(&config)?, edited);
 
@@ -967,6 +1201,27 @@ mod tests {
         assert!(fs::symlink_metadata(&config)?.is_symlink());
         assert_eq!(fs::read_to_string(target)?, "Host jump\n  User test\n");
         assert!(!unit.exists());
+
+        // サービス定義が消えた後も、生成時の内容と一致する登録と残った転送情報を解除する。
+        fs::remove_file(&config)?;
+        fs::write(
+            &config,
+            format!(
+                "Host jump\n  User test\n{}",
+                block("sky", ID, &info, &display)?
+            ),
+        )?;
+        let socket_dir = display.parent().unwrap();
+        fs::create_dir_all(socket_dir)?;
+        let probe = socket_dir.join(format!("p-{ID}"));
+        drop(UnixListener::bind(&probe)?);
+        let route = socket_dir.join(format!("s-{ID}-{ID}"));
+        fs::write(&route, "connection")?;
+        uninstall_at(home, &exe, true, |_| panic!("stopped a missing service"))?;
+        assert!(probe.exists() && route.exists());
+        uninstall_at(home, &exe, false, |_| panic!("stopped a missing service"))?;
+        assert!(!probe.exists() && !route.exists() && !socket_dir.exists());
+        assert_eq!(fs::read_to_string(&config)?, "Host jump\n  User test\n");
         Ok(())
     }
 
@@ -998,6 +1253,42 @@ mod tests {
         assert!(systemd_source("LoadState=not-found\nFragmentPath=\n")?.is_none());
         assert!(systemd_source("LoadState=masked\nFragmentPath=/dev/null\n").is_err());
         assert!(systemd_source("LoadState=loaded\nFragmentPath=\n").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn missing_service_link_is_removed_only_when_it_points_to_the_expected_unit() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let unit = dir.path().join("viloka-display.service");
+        let wants = dir.path().join("default.target.wants");
+        fs::create_dir(&wants)?;
+        let link = wants.join("viloka-display.service");
+        std::os::unix::fs::symlink("../viloka-display.service", &link)?;
+        assert_eq!(enabled_link(&unit)?, Some(link.clone()));
+        assert!(fs::symlink_metadata(&link)?.is_symlink());
+        remove_enabled_link(&unit)?;
+        assert!(!link.is_symlink());
+
+        std::os::unix::fs::symlink("../other.service", &link)?;
+        assert!(enabled_link(&unit).is_err());
+        assert!(remove_enabled_link(&unit).is_err());
+        assert_eq!(fs::read_link(&link)?, Path::new("../other.service"));
+        Ok(())
+    }
+
+    #[test]
+    fn missing_launchd_definition_checks_for_a_registered_service() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let unit = dir.path().join("org.viloka.display.plist");
+        let launchctl = dir.path().join("launchctl");
+        fs::write(
+            &launchctl,
+            "#!/bin/sh\n[ \"$1\" = print ] || exit 1\nexit 113\n",
+        )?;
+        fs::set_permissions(&launchctl, fs::Permissions::from_mode(0o755))?;
+        check_missing_launchd_with(&unit, &launchctl)?;
+        fs::write(&launchctl, "#!/bin/sh\nexit 0\n")?;
+        assert!(check_missing_launchd_with(&unit, &launchctl).is_err());
         Ok(())
     }
 

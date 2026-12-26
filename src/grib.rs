@@ -4,6 +4,7 @@ mod index;
 mod raw;
 #[cfg(test)]
 mod tests;
+pub(crate) mod viloka;
 
 use crate::{
     model::{Meta, Plane, Reader, Source},
@@ -101,8 +102,25 @@ fn scan(file: &File, check: &dyn Fn() -> Result<()>) -> Result<Vec<Series>> {
                 }
             };
             let rec = Record { offset, part, scan };
-            let (key, z, period) =
-                metadata(&mut h).with_context(|| format!("GRIB @ {offset} #{}", part + 1))?;
+            let (key, z, period) = if let Some(local) = h.local()? {
+                let key = Key {
+                    meta: local.meta(),
+                    parameter: format!("viloka:{}", local.name),
+                };
+                let z = local.level().map(|(coord, bounds)| Level { coord, bounds });
+                (
+                    key,
+                    z,
+                    Period {
+                        reference: local.time,
+                        start: 0,
+                        end: 0,
+                        bounds: local.time_bounds,
+                    },
+                )
+            } else {
+                metadata(&mut h).with_context(|| format!("GRIB @ {offset} #{}", part + 1))?
+            };
             let group = if let Some(i) = series.iter().position(|s| s.key == key && s.grid == grid)
             {
                 &mut series[i]
@@ -146,6 +164,7 @@ struct Period {
     reference: Stamp,
     start: i64,
     end: i64,
+    bounds: Option<[f64; 2]>,
 }
 #[derive(Serialize, Deserialize)]
 struct Row {
@@ -191,6 +210,7 @@ impl Series {
         Ok(())
     }
     fn finish(self, file: &File, path: &Path) -> Source {
+        let local = self.key.parameter.starts_with("viloka:");
         let mut meta = self.key.meta;
         meta.lon = self.grid.lon.clone();
         meta.lat = self.grid.lat.clone();
@@ -203,13 +223,20 @@ impl Series {
         let mut rows = Vec::with_capacity(self.rows.len());
         for (time, row) in self.rows {
             std::sync::Arc::make_mut(&mut meta.times).push(time);
-            meta.durations
-                .push((row.period.end - row.period.start) as f64);
+            meta.durations.push(if local {
+                row.period.bounds.map_or(0., |p| p[1] - p[0])
+            } else {
+                (row.period.end - row.period.start) as f64
+            });
+            if let Some(bounds) = row.period.bounds {
+                meta.bounds_time.push(bounds);
+            }
             rows.push(row.fields)
         }
         if meta.durations.iter().any(|&d| d <= 0.) {
-            meta.durations.clear()
-        } else {
+            meta.durations.clear();
+            meta.bounds_time.clear();
+        } else if !local {
             // GRIB の積算・平均は有効時刻が区間の終端。
             for (&t, &duration) in meta.times.iter().zip(&meta.durations) {
                 let end = t.seconds(meta.calendar) as f64;
@@ -388,6 +415,7 @@ fn period(h: &mut Handle<'_>) -> Result<Period> {
         reference,
         start,
         end,
+        bounds: None,
     })
 }
 

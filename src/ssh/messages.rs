@@ -50,6 +50,9 @@ pub(crate) const MESSAGES: &[(&str, &str)] = &[
     ("SSH 設定を変更できません。登録を手動で確認してください。{}", "Cannot edit the SSH configuration. Check the registered blocks manually: {}"),
     ("{} の Viloka 表示サービスを解除します。", "Remove the Viloka display service at {}."),
     ("{} から Viloka の SSH 設定を解除します。", "Remove Viloka SSH settings from {}."),
+    ("本人が所有する通常のディレクトリを確認してください。{}", "Check the directory: {} must be owned by you and must not be a link."),
+    ("{} は使用中です。", "{} is in use."),
+    ("サービス定義がありません。登録中の Viloka 表示サービスを確認してください。{}", "The service definition is missing. Check the registered Viloka display service: {}"),
     // 接続経路
     ("SSH の接続先はホスト名、別名または user@host で指定してください", "Use a hostname, SSH alias or user@host"),
     ("転送名を作成できません", "Cannot generate a forwarding ID"),

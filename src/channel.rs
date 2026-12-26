@@ -58,6 +58,8 @@ pub enum Request {
     StopShell(u64),
     ListDir(u64, String),
     WindSources(u64, usize),
+    /// 保存専用。表示用の色番号や間引き位置を送らず、指定範囲の実数値を返す。
+    Data(u64, View, crate::export::DataRange),
     /// ローカルの読み書きで検出した切断。相手側からは送れない。
     #[serde(skip)]
     Disconnected(String),
@@ -93,6 +95,8 @@ pub enum Reply {
     /// 時間のかかった要求の読み取りが終わり、表示側への送信を始める。
     Transferring(u64),
     WindSources(u64, Result<Vec<WindFile>, String>),
+    /// 変数ごとの連続したデータと、その図の最後の部分かどうか。
+    Data(u64, Vec<crate::model::Plane>, bool),
 }
 
 pub(crate) type WindFile = (String, char, Vec<String>);
@@ -274,7 +278,7 @@ pub trait Message: Serialize + DeserializeOwned + Send + 'static {
 impl Message for Request {}
 impl Message for Reply {
     fn obsolete(&self, generation: u64) -> bool {
-        matches!(self, Self::Plot(id, _, true) | Self::Frame(id, _, true) if *id < generation)
+        matches!(self, Self::Plot(id, _, true) | Self::Frame(id, _, true) | Self::Data(id, ..) if *id < generation)
     }
     fn numeric(&self) -> bool {
         // 連長圧縮した画素列は隣の列と比較できる並びのまま LZ4 に渡す。
@@ -282,6 +286,7 @@ impl Message for Reply {
             Self::Plot(_, packet, _) => !packet.has_raster(),
             Self::Probe(..)
             | Self::Frame(..)
+            | Self::Data(..)
             | Self::Source(..)
             | Self::Ready(..)
             | Self::Opened(..) => true,

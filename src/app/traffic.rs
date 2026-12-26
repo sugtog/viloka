@@ -81,7 +81,10 @@ impl Control {
                 if s.format.movie() {
                     nt = nt.max(span([s.playback.start, s.playback.end]));
                 }
-                if let Some(b) = s.batch {
+                if let Some(b) = s
+                    .batch
+                    .or_else(|| s.format.data().then(|| s.ranges.frames(v)))
+                {
                     if let Some(t) = b.time {
                         nt = nt.max(span(t));
                     }
@@ -210,7 +213,7 @@ impl App {
         // 表示用の格子や色番号が手元にあるなら、履歴の復元に再走査は不要。
         if self.c.cloud()
             && (matches!(action, Effect::Draw) && self.cache.can_draw(&self.c.view, &self.c.info)
-                || matches!(&action, Effect::Write(s) if !self.c.remote_save && s.batch.is_none() && !s.format.movie()
+                || matches!(&action, Effect::Write(s) if !self.c.remote_save && s.batch.is_none() && !s.format.movie() && !s.format.data()
                 && self.c.shown.as_ref().is_some_and(|f| f.view == self.c.view && f.display.is_none())))
         {
             return Some(action);

@@ -23,6 +23,7 @@ mod panel;
 mod progress;
 mod resample;
 mod save;
+pub(crate) use save::DATA_MESSAGES;
 mod section;
 pub(crate) mod shell;
 pub(crate) mod shortcuts;
@@ -1327,7 +1328,12 @@ impl App {
                 Reply::Frame(id, f, false) if id == self.id && self.writing.is_some() => {
                     if let Some(task) = &self.writing {
                         self.cache.add(f.clone(), self.c.cloud());
-                        let _ = task.feed.send(f);
+                        let _ = task.feed.send(save::Page::Picture(f));
+                    }
+                }
+                Reply::Data(id, values, last) if id == self.id => {
+                    if let Some(task) = &self.writing {
+                        let _ = task.feed.send(save::Page::Values(values, last));
                     }
                 }
                 Reply::Frame(id, mut f, pre) if id == self.id => {

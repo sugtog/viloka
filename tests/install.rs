@@ -8,6 +8,15 @@ use std::{
 };
 
 fn isolated(program: &str, home: &Path) -> Command {
+    #[cfg(target_os = "macos")]
+    {
+        // テスト用ホームの解除で実際の launchd に接続しない。
+        let stub = home.join("launchctl");
+        if !stub.exists() {
+            fs::write(&stub, "#!/bin/sh\n[ \"$1\" = print ] && exit 113\nexit 1\n").unwrap();
+            fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
     let mut cmd = Command::new(program);
     cmd.env_clear()
         .env("HOME", home)
@@ -23,9 +32,23 @@ fn executable(path: &Path, contents: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn fake_version(version: &str) -> String {
+    format!(
+        r#"#!/bin/sh
+case "${{1-}}" in
+  uninstall)
+    rm "$0" "$(dirname "$0")/../share/viloka/install.cksum"
+    case "${{LC_ALL:-}}" in ja*) echo 'Viloka をアンインストールしました。' ;; *) echo 'Uninstalled Viloka.' ;; esac
+    ;;
+  *) printf 'Viloka {version}\n' ;;
+esac
+"#
+    )
+}
+
 fn fixture(home: &Path) -> anyhow::Result<String> {
     let binary = home.join("fixture");
-    executable(&binary, "#!/bin/sh\nprintf 'Viloka 1.0.0\\n'\n")?;
+    executable(&binary, &fake_version("1.0.0"))?;
     Ok(binary.to_str().unwrap().to_owned())
 }
 
@@ -104,13 +127,13 @@ fn installation_and_path_messages_use_the_selected_language() -> anyhow::Result<
             "ja_JP",
             "に導入しました",
             "PATH の設定を追加しました",
-            "を削除しました",
+            "アンインストールしました",
         ),
         (
             "en_US",
             "Installed Viloka",
             "Added PATH settings",
-            "Removed ",
+            "Uninstalled Viloka",
         ),
     ] {
         let dir = tempfile::tempdir()?;
@@ -310,10 +333,7 @@ fn replacement_during_version_check_is_preserved() -> anyhow::Result<()> {
         let record = home.join(".local/share/viloka/install.cksum");
         let old_inode = fs::metadata(&dest)?.ino();
         let replacement = home.join("replacement");
-        executable(
-            &replacement,
-            &format!("#!/bin/sh\nprintf 'Viloka {version}\\n'\n"),
-        )?;
+        executable(&replacement, &fake_version(version))?;
         let candidate = home.join("candidate");
         executable(
             &candidate,
@@ -480,15 +500,40 @@ echo '{"tag_name":"v999.0.0","draft":false,"prerelease":false,"assets":[]}'
 }
 
 #[test]
-fn uninstall_is_offline_and_retains_user_data() -> anyhow::Result<()> {
+fn uninstall_is_offline_and_purges_managed_data() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let home = dir.path();
     let settings = home.join(".config/viloka/data.toml");
     fs::create_dir_all(settings.parent().unwrap())?;
     fs::write(&settings, "[datasets.example]\n")?;
+    let config = home.join("custom-config");
+    let cache = home.join("custom-cache");
+    let state = home.join("custom-state");
+    let external = home.join("external.toml");
+    let input = home.join("source.nc");
+    fs::write(&external, "language = \"ja\"\n")?;
+    fs::write(&input, b"original data")?;
+    for dir in [
+        config.join("viloka/views"),
+        cache.join("viloka/netcdf"),
+        state.join("viloka"),
+    ] {
+        fs::create_dir_all(dir)?;
+    }
+    symlink(&external, config.join("viloka/config.toml"))?;
+    fs::write(config.join("viloka/views/example.vlv"), b"saved view")?;
+    fs::write(
+        cache.join("viloka/netcdf/0123456789abcdef.header"),
+        b"cache",
+    )?;
+    fs::write(cache.join("viloka/keep.nc"), b"unrelated input")?;
+    fs::write(state.join("viloka/history"), b"history")?;
+    fs::write(state.join("viloka/history.lock"), b"")?;
     let profile = home.join(".bashrc");
+    let profile_target = home.join("shared-bashrc");
     let existing = "export MY_TOOL=1\n";
-    fs::write(&profile, existing)?;
+    fs::write(&profile_target, existing)?;
+    symlink(&profile_target, &profile)?;
     assert!(install(home, &["--binary", env!("CARGO_BIN_EXE_vl")])?);
     assert!(install(home, &["--path"])?);
     let marked = fs::read_to_string(&profile)?;
@@ -496,20 +541,41 @@ fn uninstall_is_offline_and_retains_user_data() -> anyhow::Result<()> {
     let exe = home.join(".local/bin/vl");
     let record = home.join(".local/share/viloka/install.cksum");
     let receipt = fs::read(&record)?;
-    for tool in ["curl", "ssh", "launchctl", "systemctl"] {
+    for tool in ["curl", "ssh", "systemctl"] {
         executable(
             &home.join(tool),
             "#!/bin/sh\ntouch \"$HOME/unexpected\"\nexit 1\n",
         )?;
     }
-    let call = |args: &[&str]| isolated(exe.to_str().unwrap(), home).args(args).output();
-    for flags in [&["uninstall", "-h"][..], &["uninstall", "--dry-run"]] {
+    #[cfg(target_os = "macos")]
+    executable(
+        &home.join("launchctl"),
+        "#!/bin/sh\n[ \"$1\" = print ] && exit 113\ntouch \"$HOME/unexpected\"\nexit 1\n",
+    )?;
+    let call = |args: &[&str]| {
+        isolated(exe.to_str().unwrap(), home)
+            .env("XDG_CONFIG_HOME", &config)
+            .env("XDG_CACHE_HOME", &cache)
+            .env("XDG_STATE_HOME", &state)
+            .env("VILOKA_DATA_CONFIG", &external)
+            .args(args)
+            .output()
+    };
+    for flags in [
+        &["uninstall", "-h"][..],
+        &["uninstall", "--dry-run"],
+        &["uninstall", "--dry-run", "--keep-data"],
+        &["uninstall", "--keep-data", "--dry-run"],
+    ] {
         let result = call(flags)?;
         assert!(result.status.success());
         assert!(!String::from_utf8(result.stdout)?.contains("Uninstalled"));
         assert!(exe.exists());
         assert_eq!(fs::read(&record)?, receipt);
         assert_eq!(fs::read_to_string(&profile)?, marked);
+        assert!(config.join("viloka/views/example.vlv").exists());
+        assert!(cache.join("viloka/netcdf/0123456789abcdef.header").exists());
+        assert!(state.join("viloka/history").exists());
     }
     assert!(!call(&["uninstall", "--invalid"])?.status.success());
     fs::write(&record, "not this install")?;
@@ -517,12 +583,29 @@ fn uninstall_is_offline_and_retains_user_data() -> anyhow::Result<()> {
     assert!(exe.exists());
     assert_eq!(fs::read_to_string(&profile)?, marked);
     fs::write(&record, receipt)?;
+    let kept = call(&["uninstall", "--keep-data"])?;
+    assert!(kept.status.success(), "{kept:?}");
+    assert!(!exe.exists() && !record.exists());
+    assert!(settings.exists() && config.join("viloka/views/example.vlv").exists());
+    assert!(cache.join("viloka/netcdf/0123456789abcdef.header").exists());
+    assert!(state.join("viloka/history").exists());
+    assert!(install(home, &["--binary", env!("CARGO_BIN_EXE_vl")])?);
+    assert!(install(home, &["--path"])?);
     let result = call(&["uninstall"])?;
     assert!(result.status.success(), "{:?}", result);
     assert!(String::from_utf8(result.stdout)?.contains("アンインストールしました"));
     assert!(!exe.exists() && !record.exists() && !home.join("unexpected").exists());
     assert_eq!(fs::read_to_string(profile)?, existing);
-    assert_eq!(fs::read_to_string(settings)?, "[datasets.example]\n");
+    assert!(home.join(".bashrc").is_symlink());
+    assert_eq!(fs::read_to_string(profile_target)?, existing);
+    assert!(!settings.exists());
+    assert!(!config.join("viloka/config.toml").exists());
+    assert!(!config.join("viloka/views/example.vlv").exists());
+    assert!(!cache.join("viloka/netcdf/0123456789abcdef.header").exists());
+    assert!(!state.join("viloka").exists());
+    assert_eq!(fs::read_to_string(external)?, "language = \"ja\"\n");
+    assert_eq!(fs::read(input)?, b"original data");
+    assert_eq!(fs::read(cache.join("viloka/keep.nc"))?, b"unrelated input");
     Ok(())
 }
 
@@ -532,6 +615,10 @@ fn uninstall_uses_running_prefix_and_leaves_shared_path_alone() -> anyhow::Resul
     let home = dir.path().canonicalize()?;
     let prefix = home.join("custom install");
     let vl = prefix.join("bin/vl");
+    let path = home.join(".zshrc");
+    let target = home.join("shared-zshrc");
+    fs::write(&target, "export MY_TOOL=1\n")?;
+    symlink(&target, &path)?;
     for args in [
         &["--binary", env!("CARGO_BIN_EXE_vl")][..],
         &["--path", "zsh"],
@@ -544,18 +631,56 @@ fn uninstall_uses_running_prefix_and_leaves_shared_path_alone() -> anyhow::Resul
                 .success()
         );
     }
-    let path = home.join(".zshrc");
-    let before = fs::read(&path)?;
+    let before = fs::read_to_string(&path)?;
     let other = prefix.join("bin/another");
     executable(&other, "#!/bin/sh\nexit 0\n")?;
     let output = isolated(vl.to_str().unwrap(), &home)
         .env_remove("LC_ALL")
         .env("PREFIX", home.join("elsewhere"))
-        .arg("uninstall")
+        .args(["uninstall", "--keep-data"])
         .output()?;
     assert!(output.status.success());
     assert!(String::from_utf8(output.stdout)?.contains("Uninstalled Viloka"));
     assert!(!vl.exists() && other.exists());
-    assert_eq!(fs::read(path)?, before);
+    assert!(path.is_symlink());
+    assert_eq!(
+        fs::read_to_string(path)?,
+        before.replace("\n# Viloka\n", "\n")
+    );
+    Ok(())
+}
+
+#[test]
+fn uninstall_does_not_follow_a_linked_data_directory() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = dir.path();
+    assert!(install(home, &["--binary", env!("CARGO_BIN_EXE_vl")])?);
+    let exe = home.join(".local/bin/vl");
+    let xdg = home.join("custom");
+    let target = home.join("shared");
+    fs::create_dir_all(&xdg)?;
+    fs::create_dir_all(&target)?;
+    fs::write(target.join("config.toml"), "language = \"ja\"\n")?;
+    symlink(&target, xdg.join("viloka"))?;
+    let call = |args: &[&str]| {
+        isolated(exe.to_str().unwrap(), home)
+            .env("XDG_CONFIG_HOME", &xdg)
+            .args(args)
+            .output()
+    };
+    for args in [&["uninstall", "--dry-run"][..], &["uninstall"]] {
+        assert!(!call(args)?.status.success());
+        assert!(exe.exists() && xdg.join("viloka").is_symlink());
+        assert_eq!(
+            fs::read_to_string(target.join("config.toml"))?,
+            "language = \"ja\"\n"
+        );
+    }
+    assert!(call(&["uninstall", "--keep-data"])?.status.success());
+    assert!(!exe.exists() && xdg.join("viloka").is_symlink());
+    assert_eq!(
+        fs::read_to_string(target.join("config.toml"))?,
+        "language = \"ja\"\n"
+    );
     Ok(())
 }

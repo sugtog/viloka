@@ -21,6 +21,8 @@ macro_rules! api {
             _library: Library,
             chunking: Option<unsafe extern "C" fn(Id, Id, *mut Id, *mut usize) -> Id>,
             set_cache: Option<unsafe extern "C" fn(Id, Id, usize, usize, f32) -> Id>,
+            define_chunks: Option<unsafe extern "C" fn(Id, Id, Id, *const usize) -> Id>,
+            define_deflate: Option<unsafe extern "C" fn(Id, Id, Id, Id, Id) -> Id>,
             $($name: unsafe extern "C" fn($($param),*) -> $result,)+
         }
         impl Api {
@@ -29,6 +31,8 @@ macro_rules! api {
                     $($name: unsafe { *lib.get(concat!(stringify!($name), "\0").as_bytes())? },)+
                     chunking: unsafe { lib.get(b"nc_inq_var_chunking\0").ok().map(|f| *f) },
                     set_cache: unsafe { lib.get(b"nc_set_var_chunk_cache\0").ok().map(|f| *f) },
+                    define_chunks: unsafe { lib.get(b"nc_def_var_chunking\0").ok().map(|f| *f) },
+                    define_deflate: unsafe { lib.get(b"nc_def_var_deflate\0").ok().map(|f| *f) },
                     _library: lib,
                 })
             }
@@ -38,6 +42,15 @@ macro_rules! api {
 api! {
     nc_open(*const c_char, Id, *mut Id) -> Id;
     nc_close(Id) -> Id;
+    nc_create(*const c_char, Id, *mut Id) -> Id;
+    nc_def_dim(Id, *const c_char, usize, *mut Id) -> Id;
+    nc_def_var(Id, *const c_char, Id, Id, *const Id, *mut Id) -> Id;
+    nc_put_att_text(Id, Id, *const c_char, usize, *const c_char) -> Id;
+    nc_put_att_float(Id, Id, *const c_char, Id, usize, *const f32) -> Id;
+    nc_put_att_double(Id, Id, *const c_char, Id, usize, *const f64) -> Id;
+    nc_enddef(Id) -> Id;
+    nc_put_vara_double(Id, Id, *const usize, *const usize, *const f64) -> Id;
+    nc_put_vara_float(Id, Id, *const usize, *const usize, *const f32) -> Id;
     nc_strerror(Id) -> *const c_char;
     nc_inq_grps(Id, *mut Id, *mut Id) -> Id;
     nc_inq_grpname(Id, *mut c_char) -> Id;
@@ -125,6 +138,24 @@ impl Drop for Handle {
     }
 }
 
+// netCDF-C と HDF5 は同じプロセス内で同時に呼ばない。
+static API: OnceLock<Result<Api, String>> = OnceLock::new();
+static FILES: Mutex<VecDeque<(File, Handle)>> = Mutex::new(VecDeque::new());
+
+fn api() -> Result<&'static Api> {
+    API.get_or_init(|| load().map_err(|e| e.to_string()))
+        .as_ref()
+        .map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+fn with_api<T>(run: impl FnOnce(&Api) -> Result<T>) -> Result<T> {
+    let api = api()?;
+    let _files = FILES
+        .lock()
+        .map_err(|_| anyhow::anyhow!("netCDF の処理が中断されました"))?;
+    run(api)
+}
+
 impl File {
     pub(super) fn new(path: &Path) -> Result<Self> {
         let m = path.metadata()?;
@@ -150,12 +181,7 @@ impl File {
     /// C ライブラリには1度に1スレッドだけが入る。多数の月別ファイルを開いても
     /// ファイル記述子と HDF5 のチャンクキャッシュを直近8件までに抑える。
     pub(super) fn with<T>(&self, run: impl FnOnce(&Handle) -> Result<T>) -> Result<T> {
-        static API: OnceLock<Result<Api, String>> = OnceLock::new();
-        static FILES: Mutex<VecDeque<(File, Handle)>> = Mutex::new(VecDeque::new());
-        let api = API
-            .get_or_init(|| load().map_err(|e| e.to_string()))
-            .as_ref()
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let api = api()?;
         let mut files = FILES
             .lock()
             .map_err(|_| anyhow::anyhow!("netCDF の読み取りが中断されました"))?;
@@ -547,5 +573,203 @@ impl Handle {
             var.path()
         );
         Ok(labels)
+    }
+}
+
+/// 作成時以外は netCDF-C のロックを保持せず、入力面の読み取りと交互に使える。
+pub(crate) struct Output {
+    root: Option<Id>,
+    dims: HashMap<Id, usize>,
+    vars: HashMap<Id, Vec<usize>>,
+}
+
+impl Output {
+    pub(crate) fn create(path: &Path) -> Result<Self> {
+        // NC_NETCDF4 | NC_CLASSIC_MODEL. 入力と同じ動的ライブラリを使用する。
+        let path = CString::new(path.as_os_str().as_encoded_bytes())?;
+        let mut id = 0;
+        with_api(|a| a.check(unsafe { (a.nc_create)(path.as_ptr(), 0x1000 | 0x0100, &mut id) }))?;
+        Ok(Self {
+            root: Some(id),
+            dims: HashMap::new(),
+            vars: HashMap::new(),
+        })
+    }
+
+    pub(crate) fn dimension(&mut self, name: &str, len: usize) -> Result<Id> {
+        ensure!(len > 0, "netCDF の次元長が不正です");
+        let name = CString::new(name)?;
+        let mut id = 0;
+        with_api(|a| {
+            a.check(unsafe { (a.nc_def_dim)(self.root.unwrap(), name.as_ptr(), len, &mut id) })
+        })?;
+        self.dims.insert(id, len);
+        Ok(id)
+    }
+
+    pub(crate) fn variable(&mut self, name: &str, double: bool, dims: &[Id]) -> Result<Id> {
+        let shape = dims
+            .iter()
+            .map(|id| {
+                self.dims
+                    .get(id)
+                    .copied()
+                    .context("netCDF の次元が不明です")
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let name = CString::new(name)?;
+        let mut id = 0;
+        let n = Id::try_from(dims.len())?;
+        with_api(|a| {
+            a.check(unsafe {
+                (a.nc_def_var)(
+                    self.root.unwrap(),
+                    name.as_ptr(),
+                    if double { 6 } else { NC_FLOAT },
+                    n,
+                    dims.as_ptr(),
+                    &mut id,
+                )
+            })
+        })?;
+        self.vars.insert(id, shape);
+        Ok(id)
+    }
+
+    /// NC_GLOBAL = -1.
+    pub(crate) fn text(&self, var: Id, name: &str, value: &str) -> Result<()> {
+        if value.is_empty() {
+            return Ok(());
+        }
+        let name = CString::new(name)?;
+        with_api(|a| {
+            a.check(unsafe {
+                (a.nc_put_att_text)(
+                    self.root.unwrap(),
+                    var,
+                    name.as_ptr(),
+                    value.len(),
+                    value.as_ptr().cast(),
+                )
+            })
+        })
+    }
+
+    pub(crate) fn nan_fill(&self, var: Id) -> Result<()> {
+        // 有限値に欠測用の予約値を設けない。
+        with_api(|a| {
+            a.check(unsafe {
+                (a.nc_put_att_float)(
+                    self.root.unwrap(),
+                    var,
+                    c"_FillValue".as_ptr(),
+                    NC_FLOAT,
+                    1,
+                    &f32::NAN,
+                )
+            })
+        })
+    }
+
+    pub(crate) fn number(&self, var: Id, name: &str, value: f64) -> Result<()> {
+        let name = CString::new(name)?;
+        with_api(|a| {
+            a.check(unsafe {
+                (a.nc_put_att_double)(self.root.unwrap(), var, name.as_ptr(), 6, 1, &value)
+            })
+        })
+    }
+
+    /// 物理量だけを可逆圧縮する。チャンクキャッシュは変数ごとの上限で制御する。
+    pub(crate) fn compress(&self, var: Id, chunks: &[usize], cache: usize) -> Result<()> {
+        let shape = self.vars.get(&var).context("netCDF の変数が不明です")?;
+        ensure!(
+            chunks.len() == shape.len()
+                && chunks.iter().zip(shape).all(|(&n, &dim)| n > 0 && n <= dim),
+            "netCDF の配列形状が不正です"
+        );
+        with_api(|a| {
+            let chunking = a.define_chunks.context("netCDF の圧縮機能がありません")?;
+            let deflate = a.define_deflate.context("netCDF の圧縮機能がありません")?;
+            a.check(unsafe { chunking(self.root.unwrap(), var, 0, chunks.as_ptr()) })?;
+            a.check(unsafe { deflate(self.root.unwrap(), var, 1, 1, 1) })?;
+            if let Some(set_cache) = a.set_cache {
+                a.check(unsafe { set_cache(self.root.unwrap(), var, cache, 1009, 0.75) })?;
+            }
+            Ok(())
+        })
+    }
+
+    pub(crate) fn end_definition(&self) -> Result<()> {
+        with_api(|a| a.check(unsafe { (a.nc_enddef)(self.root.unwrap()) }))
+    }
+
+    fn selection(&self, var: Id, start: &[usize], count: &[usize], size: usize) -> Result<()> {
+        let shape = self.vars.get(&var).context("netCDF の変数が不明です")?;
+        ensure!(
+            shape.len() == start.len() && shape.len() == count.len(),
+            "netCDF の配列形状が不正です"
+        );
+        let mut n = 1usize;
+        for ((&first, &len), &dim) in start.iter().zip(count).zip(shape) {
+            ensure!(
+                first <= dim && len <= dim - first,
+                "netCDF の書き込み範囲が不正です"
+            );
+            n = n.checked_mul(len).context("netCDF の配列が大きすぎます")?;
+        }
+        ensure!(n == size, "netCDF の配列形状が不正です");
+        Ok(())
+    }
+
+    pub(crate) fn doubles(&self, var: Id, values: &[f64]) -> Result<()> {
+        let count = self.vars.get(&var).context("netCDF の変数が不明です")?;
+        let start = vec![0; count.len()];
+        self.selection(var, &start, count, values.len())?;
+        with_api(|a| {
+            a.check(unsafe {
+                (a.nc_put_vara_double)(
+                    self.root.unwrap(),
+                    var,
+                    start.as_ptr(),
+                    count.as_ptr(),
+                    values.as_ptr(),
+                )
+            })
+        })
+    }
+
+    pub(crate) fn floats(
+        &self,
+        var: Id,
+        start: &[usize],
+        count: &[usize],
+        values: &[f32],
+    ) -> Result<()> {
+        self.selection(var, start, count, values.len())?;
+        with_api(|a| {
+            a.check(unsafe {
+                (a.nc_put_vara_float)(
+                    self.root.unwrap(),
+                    var,
+                    start.as_ptr(),
+                    count.as_ptr(),
+                    values.as_ptr(),
+                )
+            })
+        })
+    }
+
+    pub(crate) fn close(mut self) -> Result<()> {
+        let id = self.root.take().unwrap();
+        with_api(|a| a.check(unsafe { (a.nc_close)(id) }))
+    }
+}
+
+impl Drop for Output {
+    fn drop(&mut self) {
+        if let Some(id) = self.root.take() {
+            let _ = with_api(|a| a.check(unsafe { (a.nc_close)(id) }));
+        }
     }
 }

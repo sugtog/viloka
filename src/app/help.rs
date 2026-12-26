@@ -78,7 +78,7 @@ impl Control {
             "Previous / next view",
             "Ctrl+B / Ctrl+F",
         );
-        add(&key, "図を保存", "Export", "Ctrl+S");
+        add(&key, "図・格子値を保存", "Save plot or data", "Ctrl+S");
         add(&key, "終了", "Quit", "q");
         let input = s("キー操作（入力・選択中）", "Keys · typing or selecting");
         add(&input, "コマンドを実行", "Run a typed command", "Enter");
@@ -427,7 +427,26 @@ impl Control {
                 "buffer -60",
             );
         }
-        add(&ex, "名前を付けて保存", "Save to file", "save figure.png");
+        add(&ex, "図を保存", "Save a plot", "save figure.png");
+        add(
+            &ex,
+            "表示範囲の全格子を保存",
+            "Save the grid in view",
+            "save result.nc",
+        );
+        add(&ex, "GRIB2 で保存", "Save as GRIB2", "save result.grib2");
+        add(&ex, "GrADS で保存", "Save GrADS data", "save result.ctl");
+        if time
+            && !v.analysis.integrates(Axis::Time)
+            && (v.varies(Axis::Time) || matches!(v.pick(Axis::Time), crate::view::Pick::Point(_)))
+        {
+            add(
+                &ex,
+                "時刻列を月別に保存",
+                "Split by month",
+                "save result.nc time all split month",
+            );
+        }
         if self.can_batch() {
             let axis = if play { Axis::Time } else { Axis::Z };
             let count = commands::positions(v, m, axis).min(4);

@@ -968,6 +968,9 @@ pub enum Format {
     H264,
     H265,
     Gif,
+    NetCdf,
+    Grib2,
+    Grads,
 }
 impl Format {
     pub fn suffix(self) -> &'static str {
@@ -976,10 +979,16 @@ impl Format {
             Self::Pdf => "pdf",
             Self::H264 | Self::H265 => "mp4",
             Self::Gif => "gif",
+            Self::NetCdf => "nc",
+            Self::Grib2 => "grib2",
+            Self::Grads => "ctl",
         }
     }
     pub fn movie(self) -> bool {
         matches!(self, Self::H264 | Self::H265 | Self::Gif)
+    }
+    pub fn data(self) -> bool {
+        matches!(self, Self::NetCdf | Self::Grib2 | Self::Grads)
     }
 }
 

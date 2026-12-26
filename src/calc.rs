@@ -391,6 +391,39 @@ impl Formula {
     pub(crate) fn signed(&self) -> bool {
         self.gradient || self.horizontal.is_some() || self.vertical.is_some()
     }
+    /// 単一変数を移流するときの内部参照（@1 など）は、式や成分名に戻して記録する。
+    pub(crate) fn export_operation(&self, fields: &[Meta], slot: usize) -> String {
+        let kind = match (self.horizontal, self.vertical) {
+            (None, None) => return format!("calc {}", self.text),
+            (Some(_), Some(_)) => "3d",
+            (Some(_), None) => "horizontal",
+            (None, Some(_)) => "vertical",
+        };
+        let scalar = if self
+            .text
+            .strip_prefix('@')
+            .is_some_and(|s| s.parse::<usize>().is_ok())
+        {
+            &self.title
+        } else {
+            &self.text
+        };
+        let names = self
+            .horizontal
+            .into_iter()
+            .flatten()
+            .chain(self.vertical)
+            .map(|i| {
+                if i == slot {
+                    self.title.as_str()
+                } else {
+                    &fields[i].name
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        format!("advection {kind} {names} of {scalar}")
+    }
     pub(crate) fn advected(
         &self,
         fields: &[Meta],

@@ -254,8 +254,18 @@ pub fn open(path: &Path) -> Result<Vec<Source>> {
             long_name: var.long_name,
             standard_name: var.standard_name,
             units: var.units,
+            cell_methods: var.cell_methods,
             lon: d.lon.clone(),
             lat: d.lat.clone(),
+            bounds_lon: d.bounds.lon.clone(),
+            bounds_lat: d.bounds.lat.clone(),
+            bounds_z: if has_z && !d.bounds.lev.is_empty() {
+                d.bounds.lev[..var.levels.len()].to_vec()
+            } else {
+                vec![]
+            },
+            bounds_time: d.bounds.time.clone(),
+            durations: d.bounds.time.iter().map(|[a, b]| (b - a).abs()).collect(),
             levels: var.levels,
             z_unit: if has_z {
                 d.z_unit.clone()
@@ -263,7 +273,11 @@ pub fn open(path: &Path) -> Result<Vec<Source>> {
                 String::new()
             },
             z_down: has_z && d.z_down,
-            times: d.times.clone().into(),
+            times: if d.time_absent {
+                Default::default()
+            } else {
+                d.times.clone().into()
+            },
             calendar: d.options.calendar,
             ..Meta::default()
         };

@@ -129,6 +129,7 @@ impl Control {
             movie_size: self.config.movie_size,
             overwrite: false,
             batch: Some(batch),
+            ranges: Default::default(),
         }))
     }
 

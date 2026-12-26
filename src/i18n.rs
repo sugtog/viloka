@@ -91,6 +91,11 @@ fn lookup(text: &str) -> Option<String> {
         .chain(crate::units::MESSAGES)
         .chain(crate::calc::QUANTITY_MESSAGES)
         .chain(crate::export::MESSAGES)
+        .chain(crate::app::DATA_MESSAGES)
+        .chain(crate::export::data::MESSAGES)
+        .chain(crate::export::data::netcdf::MESSAGES)
+        .chain(crate::export::data::grib2::MESSAGES)
+        .chain(crate::export::data::grads::MESSAGES)
     {
         if ja.starts_with("{}") {
             if !has_context && fallback.is_none() {
@@ -148,6 +153,9 @@ fn translate(text: &str, ja: &str, en: &str) -> Option<String> {
 
 #[rustfmt::skip]
 const MESSAGES: &[(&str, &str)] = &[
+    ("別の Viloka が導入されています。設定を残すには --keep-data を指定してください。{}", "Another Viloka installation was found. Use --keep-data to keep settings. {}"),
+    ("削除対象が変わりました。{}", "The item to remove changed. {}"),
+    ("本人が所有する通常のファイルを確認してください。{}", "Check that you own this regular file and that it has no other hard links. {}"),
     ("GitHub の正式版を確認できません", "Could not check the latest release on GitHub"),
     ("この環境に対応する配布版がありません", "No release build is available for this system"),
     ("配布物をダウンロードできません", "Could not download the release"),

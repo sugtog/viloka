@@ -10,7 +10,7 @@ Open files locally or **over SSH**. The server reads remote files, runs the calc
 
 **No files of your own?** [Try ERA5 directly from Google Cloud](#try-viloka-without-local-data). The demo shows another workflow using daily ERA5 files on an SSH server. Loading and calculation times are shortened.
 
-[Install](#install-viloka-on-macos-or-linux) · [SSH](#open-remote-files-over-ssh) · [Data sources](#open-netcdf-grib-and-grads-files) · [Plot examples](#maps-vertical-cross-sections-and-time-series) · [Calculations](#climatology-anomalies-and-other-calculations) · [Commands and shortcuts](#commands-and-shortcuts)
+[Install](#install-viloka-on-macos-or-linux) · [SSH](#open-remote-files-over-ssh) · [Data sources](#open-netcdf-grib-and-grads-files) · [Plot examples](#maps-vertical-cross-sections-and-time-series) · [Calculations](#climatology-anomalies-and-other-calculations) · [Save data](#save-calculated-data) · [Commands and shortcuts](#commands-and-shortcuts)
 
 ![Open daily ERA5 files over SSH, overlay wind on specific humidity, plot a vertical integral and anomalies, then switch from the map to a Hovmöller diagram, filter it, save it and inspect a time series.](assets/demo/en.gif)
 
@@ -53,7 +53,7 @@ curl -fsSL https://github.com/sugtog/viloka/releases/latest/download/get.sh | sh
 
 The installer selects the build, installs `~/.local/bin/vl` and adds the directory to your shell's search path. It needs no administrator privileges and stops if another program already uses `vl` on your path or at the install location.
 
-Viloka requires Cairo and FreeType to start. The machine reading the files also needs netCDF-C for NetCDF or ecCodes for GRIB. The installer does not include these libraries.
+Viloka requires Cairo and FreeType to start. The machine reading the files also needs netCDF-C for NetCDF or ecCodes for GRIB. To export NetCDF, the machine writing the file needs netCDF-C with NetCDF-4 support. The installer does not include these libraries.
 
 **Open a new terminal or reconnect over SSH** to use `vl`. To open a local file, run `vl t.nc`.
 
@@ -223,6 +223,26 @@ Viloka matches times and levels by coordinate and requires the same horizontal g
 - **Functions.** Use `+ - * / ^`, parentheses, `abs`, `sqrt`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `exp`, `ln` or `log` (natural logarithm) and `log10`. Use dimensionless arguments for logarithms and exponentials. Trigonometric functions use radians. The formula editor also accepts LaTeX fractions, powers, roots, derivatives and definite integrals.
 - **Coordinates and units.** `dx` and `dy` differentiate per meter, `dp` per Pa, `dz` per meter of height and `dt` per second. You can also use `diff(q,lev)`. Pressure-level `integral` with `lev` uses positive pressure thickness divided by gravity. With `p`, the integral is signed and uses Pa, without dividing by gravity. Advection is the negative wind–gradient product. Its vertical term uses pressure velocity on pressure levels and upward velocity on height levels.
 
+## Save calculated data
+
+Press **Ctrl+S** and choose **NetCDF**, **GRIB2** or **GrADS**. You can also type `save nc`, `save grib2` or `save ctl` to open a form. **Blank fields use the current view.** Viloka saves every grid point in the selected coordinate ranges, including the full wind components and any contour overlay, in the units shown. Map projection, color limits and arrow spacing do not change the exported values.
+
+| Example | What Viloka saves |
+|---|---|
+| `save result.nc` | The current map, cross section or time series, including any calculations |
+| `save eastasia.nc region 120 150 25 55 time #1:#8 lev 1000:700` | One dataset covering 120–150°E and 25–55°N, the first eight time steps and levels from 1000 to 700 hPa |
+| `save field.grib2 lon 170:210 lat 10S:10N` | A map subset crossing the date line |
+| `save hov.ctl time 2018-01:2018-02` | The selected two months of a Hovmöller diagram in `hov.ctl` and `hov.dat` |
+| `save humidity.nc time 2018-01:2018-02 split month` | Two files named `humidity_201801.nc` and `humidity_201802.nc` |
+
+The export range leaves the plot unchanged. Use `region all` for the entire map. To change a fixed section position or the bounds of a mean or integral, change the calculation first. Over SSH, `save destination` switches between your computer and the server.
+
+By default you get one dataset. To split it by the time labels in the data, enter `year`, `month` or `day` in **Split**, or add `split year`, `split month` or `split day` to the command. Viloka adds `_YYYY`, `_YYYYMM` or `_YYYYMMDD` before the extension. Calculations use the same input period across file boundaries. Each GrADS period gets a matching pair of files.
+
+- **NetCDF** is the most flexible choice for further analysis. Viloka writes losslessly compressed NetCDF-4 with CF coordinates, units, missing values and processing history.
+- **GRIB2** requires a regular latitude–longitude grid and Gregorian timestamps. Time averages and accumulations need known interval bounds. Viloka uses lossless packing where possible, including CCSDS compression when supported. Fields without a matching standard parameter and unit use local identifiers. Viloka preserves their names and units in the local section, which other readers may ignore. Use `unit native` to keep specific humidity in kg kg⁻¹ when that is the input unit.
+- **GrADS** uses a text descriptor and a little-endian, uncompressed 32-bit binary file for direct access. Keep both files together. Use a filename without spaces and a regular time axis on whole minutes.
+
 ## Commands and shortcuts
 
 Press **Enter** on an empty line or right-click the plot for `menu`. Type `help` for actions available in the current view. Open a group directly with `view`, `map`, `plot`, `sections`, `analysis` or `prefs`. Use `language en` or `language ja` to switch interface language.
@@ -297,6 +317,7 @@ Use these keys when the command line is empty.
 <details>
 <summary>Export, saved views and preferences</summary>
 
+- **Save calculated values.** Choose [NetCDF, GRIB2 or GrADS](#save-calculated-data) with **Ctrl+S**, or type `save result.nc` to save the grid in view.
 - **Save a plot.** Use `save map.png` or `save section.pdf` for a still image. For animations, use `save h264 wind.mp4`, `save h265 wind.mp4` or `save wind.gif` with FFmpeg. Enter `save png`, `save pdf` or `save gif` to open a form. `batch time #1 #8 png` saves separate images. `batch` also accepts level ranges, PDF and an output directory.
 - **Choose defaults.** `save theme dark` or `save theme light` changes the export background. For future exports use `save default theme light` or `save default theme dark` and `save default destination local` or `save default destination remote`. `defaults` controls width, resolution, movie size and frame rate. Choose `codec h264`, `codec h265` or `codec gif`.
 - **Recall settings.** `views` saves or reopens named plot settings. `prefs` includes `theme system`, `theme light`, `theme dark`, language and indexing.
@@ -308,16 +329,16 @@ Use these keys when the command line is empty.
 
 Run `vl update` on your laptop and on each server. Use `vl update --dry-run` to preview the update.
 
-To remove a copy installed by the Viloka installer, run this in a terminal on that machine.
+Close Viloka on the machine you want to remove it from. To preview the files and settings affected, run `vl uninstall --dry-run`. To remove a copy installed by the Viloka installer, run the following command on that machine.
 
 ```sh
 vl uninstall
 ```
 
-This removes the installed command and its local SSH display setup. It keeps your settings, dataset registrations and data files. It removes the installer's PATH entry only if the entry is unchanged and the directory isn't shared with other tools. Preview the changes with `vl uninstall --dry-run`.
+**By default, this also deletes your Viloka settings, dataset registrations, command history, saved views and caches.** Use `vl uninstall --keep-data` to retain them for a future installation. Both commands remove the local SSH display setup and leave source datasets and exported files in place. A PATH entry shared with other tools is kept.
 
 ## License and credits
 
-Viloka is distributed under the [MIT License](LICENSE). See [NOTICE.md](NOTICE.md) for third-party credits and license terms.
+Viloka is distributed under the [MIT License](LICENSE). See [NOTICE.md](NOTICE.md) for third-party credits, including attribution for [ERA5 accessed through Google Cloud](NOTICE.md#era5-data-accessed-through-google-cloud).
 
 Parts of Viloka were developed with assistance from OpenAI Codex.

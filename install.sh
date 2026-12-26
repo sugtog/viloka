@@ -24,8 +24,8 @@ usage() {
 ./install.sh                 導入・更新（bin/vl がなければソースからビルド）
 ./install.sh --binary FILE   指定した実行ファイルを使って導入・更新
 ./install.sh --path [SHELL]  導入先をシェルの起動時に PATH に追加（既定は $SHELL）
-vl uninstall                 この端末の Viloka と SSH 自動表示の設定を削除
-./install.sh --uninstall     実行ファイルと導入記録だけを削除
+vl uninstall                 この端末の Viloka と管理データを削除
+./install.sh --uninstall [--dry-run] [--keep-data]  vl uninstall を実行
 
 導入先は $PREFIX/bin/vl。PREFIX の既定値は $HOME/.local です。
 EOF
@@ -34,8 +34,8 @@ EOF
 ./install.sh                 Install or update (build from source if bin/vl is missing)
 ./install.sh --binary FILE   Install or update using the specified executable
 ./install.sh --path [SHELL]  Add the install directory to PATH at shell startup (default: $SHELL)
-vl uninstall                 Remove Viloka and its local SSH display setup
-./install.sh --uninstall     Remove only the executable and its installation record
+vl uninstall                 Remove Viloka and its managed data
+./install.sh --uninstall [--dry-run] [--keep-data]  Run vl uninstall
 
 The destination is $PREFIX/bin/vl. PREFIX defaults to $HOME/.local.
 EOF
@@ -53,7 +53,7 @@ remove=no
 case "$#:${1-}" in
     0:) ;;
     1:-h|1:--help) usage; exit 0 ;;
-    1:--uninstall) remove=yes ;;
+    1:--uninstall|2:--uninstall|3:--uninstall) remove=yes; shift ;;
     1:--path|2:--path) ;;
     2:--binary) binary=$2; [ -n "$binary" ] || fail '実行ファイルを指定してください。' 'Specify an executable.' ;;
     *) usage >&2; exit 2 ;;
@@ -116,10 +116,7 @@ points_to_dest() (
 check_install
 if [ "$remove" = yes ]; then
     [ "$managed" = yes ] || fail 'この手順で導入したファイルと確認できないため、削除しません。%s' 'Not removing an executable without a matching installation record: %s' "$dest"
-    rm "$dest" "$record"
-    rmdir "$prefix/share/viloka" 2>/dev/null || :
-    say '%s を削除しました。' 'Removed %s.' "$dest"
-    exit 0
+    exec "$dest" uninstall "$@"
 fi
 
 # PATH にある別の vl を隠さない。--path でも同じ確認を行う。

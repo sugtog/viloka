@@ -1,5 +1,6 @@
 //! 画面の切り取りは使わず、確定した表示条件で原図を描く。
 mod compress;
+pub(crate) mod data;
 pub use compress::png;
 
 use crate::{
@@ -59,6 +60,25 @@ pub struct Save {
     pub movie_size: u32,
     pub overwrite: bool,
     pub batch: Option<Batch>,
+    pub ranges: DataRange,
+}
+
+/// データ出力の切り出し。添字は開いている期間・層の両端を含む。
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct DataRange {
+    pub lon: Option<[f64; 2]>,
+    pub lat: Option<[f64; 2]>,
+    pub time: Option<[usize; 2]>,
+    pub level: Option<[usize; 2]>,
+    pub arco: bool,
+    pub split: Option<Split>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Split {
+    Year,
+    Month,
+    Day,
 }
 
 /// 両端を含む。指定しない軸は平均区間も含めて元の表示を引き継ぐ。
@@ -286,9 +306,22 @@ fn copy_rgb(bytes: &[u8], dst: &mut [u8]) {
         *out = [r, g, b];
     }
 }
+fn occupied(path: &Path, format: Format) -> Result<bool> {
+    let exists = |p: &Path| match p.symlink_metadata() {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    };
+    Ok(exists(path)? || (format == Format::Grads && exists(&path.with_extension("dat"))?))
+}
+
 /// 既存ファイルには触れず、同じフォルダに別名を提示する。
 pub fn alternative(s: &Save) -> Result<Option<PathBuf>> {
-    if s.batch.is_some() || s.overwrite || !s.path.try_exists()? {
+    suggest(s, |p| occupied(p, s.format))
+}
+
+fn suggest(s: &Save, occupied: impl Fn(&Path) -> Result<bool>) -> Result<Option<PathBuf>> {
+    if s.batch.is_some() || s.overwrite || !occupied(&s.path)? {
         return Ok(None);
     }
     let stem = s
@@ -297,10 +330,13 @@ pub fn alternative(s: &Save) -> Result<Option<PathBuf>> {
         .context("保存ファイル名を確認してください")?
         .to_string_lossy();
     for n in 2.. {
-        let path = s
+        let suffix = s
             .path
-            .with_file_name(format!("{stem}_{n}.{}", s.format.suffix()));
-        if !path.try_exists()? {
+            .extension()
+            .and_then(|x| x.to_str())
+            .unwrap_or(s.format.suffix());
+        let path = s.path.with_file_name(format!("{stem}_{n}.{suffix}"));
+        if !occupied(&path)? {
             return Ok(Some(path));
         }
     }

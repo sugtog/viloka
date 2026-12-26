@@ -408,6 +408,17 @@ pub fn serve(server: Server, args: Option<Vec<String>>, remote: bool, login: boo
                         engine.clear_stats();
                         (i, v, false)
                     }
+                    Request::Data(i, v, ranges) => {
+                        let result = engine.data_values(&v, ranges, &mut |_, _| {
+                            ensure!(latest.load(Ordering::Acquire) == i, "保存を中止しました");
+                            Ok(())
+                        });
+                        match result {
+                            Ok(fields) => send_data(fields, i, &latest, &reply, remote)?,
+                            Err(e) => reply.send(Reply::Error(i, format!("{e:#}")))?,
+                        }
+                        continue;
+                    }
                     Request::Save(i, v, s) => {
                         if latest.load(Ordering::Acquire) != i {
                             continue;
@@ -635,6 +646,7 @@ pub fn serve(server: Server, args: Option<Vec<String>>, remote: bool, login: boo
                 }
                 Request::Reproduce(id, ..)
                 | Request::Refresh(id, _)
+                | Request::Data(id, ..)
                 | Request::Save(id, ..)
                 | Request::Precompute(id, _)
                 | Request::Choices(id, _)
@@ -713,7 +725,32 @@ fn precompute(
         Ok(())
     })
 }
-fn save(
+/// 長い時間断面を1メッセージに詰め込まず、圧縮・転送用の一時領域も一定に保つ。
+fn send_data(
+    fields: Vec<crate::model::Plane>,
+    id: u64,
+    latest: &AtomicU64,
+    tx: &Sender<Reply>,
+    remote: bool,
+) -> Result<()> {
+    let n = fields[0].len();
+    let count = (4 << 20) / (fields.len() * size_of::<f32>());
+    if !remote || n <= count {
+        tx.send(Reply::Data(id, fields, true))?;
+        return Ok(());
+    }
+    for i in (0..n).step_by(count) {
+        if latest.load(Ordering::Acquire) != id {
+            break;
+        }
+        let end = (i + count).min(n);
+        let parts = fields.iter().map(|f| f[i..end].to_vec().into()).collect();
+        tx.send(Reply::Data(id, parts, end == n))?;
+    }
+    Ok(())
+}
+
+pub(crate) fn save(
     engine: &mut Engine,
     id: u64,
     v: &View,
@@ -721,16 +758,36 @@ fn save(
     tx: &Sender<Reply>,
     latest: &AtomicU64,
 ) -> Result<Reply> {
-    if let Some(other) = export::alternative(spec)? {
-        return Ok(Reply::Exists(id, other));
-    }
     let current = || {
         ensure!(id == latest.load(Ordering::Acquire), "保存を中止しました");
         Ok(())
     };
     let mut check = |_: usize, _: usize| current();
     engine.prepare(v)?;
-    if let Some(batch) = spec.batch {
+    if let Some(other) = export::data::alternative_for_view(spec, v, &engine.info.fields[v.var])? {
+        return Ok(Reply::Exists(id, other));
+    }
+    if spec.format.data() {
+        let fields = engine.info.fields.clone();
+        let frames = spec.ranges.frames(v);
+        let mut last = Instant::now();
+        let mut sent = 0;
+        export::data::write_checked(
+            spec,
+            v,
+            &fields,
+            |i, _| {
+                let view = frames.view(v, &fields[v.var], i)?;
+                if last.elapsed() > Duration::from_millis(120) {
+                    tx.send(Reply::Progress(id, sent, frames.count()))?;
+                    last = Instant::now();
+                }
+                sent += 1;
+                engine.data_values(&view, spec.ranges, &mut check)
+            },
+            &current,
+        )?;
+    } else if let Some(batch) = spec.batch {
         let fields = engine.info.fields.clone();
         export::batch_checked(
             spec,
@@ -782,4 +839,32 @@ pub fn load_history(tx: &Sender<Reply>) -> History {
             History::default()
         }
     }
+}
+
+#[test]
+fn large_exports_are_sent_in_order_as_bounded_messages() -> Result<()> {
+    let n = 530_000;
+    let fields: Vec<crate::model::Plane> = (0..2)
+        .map(|var| (0..n).map(|i| (i + var) as f32).collect::<Vec<_>>().into())
+        .collect();
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let generation = AtomicU64::new(7);
+    send_data(fields.clone(), 7, &generation, &tx, true)?;
+    let mut start = 0;
+    for reply in rx.try_iter() {
+        let Reply::Data(7, values, last) = reply else {
+            panic!("expected export values")
+        };
+        let size = values[0].len();
+        assert!(size * 4 * values.len() <= 4 << 20);
+        for (data, original) in values.iter().zip(&fields) {
+            assert_eq!(data.as_slice(), &original[start..start + size]);
+        }
+        start += size;
+        assert_eq!(last, start == n);
+    }
+    assert_eq!(start, n);
+    send_data(fields, 6, &generation, &tx, true)?;
+    assert!(rx.is_empty());
+    Ok(())
 }

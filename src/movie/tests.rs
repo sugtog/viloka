@@ -63,6 +63,7 @@ fn encode_and_cancel() -> Result<()> {
             movie_size: 481,
             overwrite: false,
             batch: None,
+            ranges: Default::default(),
             playback: Playback {
                 start: 2,
                 end: 6,

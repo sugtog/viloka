@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 const LIMIT: u64 = 64 * 1024 * 1024;
 
 fn hash(data: impl Hash) -> u64 {

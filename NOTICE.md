@@ -1,5 +1,13 @@
 # Viloka data and asset credits
 
+## ERA5 data accessed through Google Cloud
+
+`vl -g era5` reads hourly pressure-level fields from [ARCO-ERA5](https://github.com/google-research/arco-era5), a copy of ERA5 prepared by Google Research and hosted in Google Cloud Public Datasets. Viloka retrieves the requested data at run time. The distribution does not include the archive. Recent fields marked ERA5T are provisional and may change.
+
+ECMWF produces ERA5 for the Copernicus Climate Change Service (C3S). The [Climate Data Store entry for ERA5 hourly data on pressure levels](https://doi.org/10.24381/cds.bd0915c6) lists the [Creative Commons Attribution 4.0 International license](https://creativecommons.org/licenses/by/4.0/) for the data. The [license text](licenses/ERA5-LICENSE.txt) is included here. Viloka's MIT license covers the software.
+
+When sharing data or figures, credit ECMWF and C3S, identify Google Cloud ARCO-ERA5 as the source, link to the license and describe your changes, including any subsetting, averaging or filtering. For research, cite the ERA5 dataset and [Carver and Merose (2023), the ARCO-ERA5 dataset description](https://ams.confex.com/ams/103ANNUAL/meetingapp.cgi/Paper/415842). Neither the European Commission nor ECMWF is responsible for how these data or derived results are used.
+
 ## ERA5 demonstration
 
 The recordings use daily means of [ERA5 pressure-level data](https://cds.climate.copernicus.eu/datasets/reanalysis-era5-pressure-levels?tab=overview) on a 0.5° grid. They show specific humidity and wind in January and February 2018, with humidity anomalies relative to 1991–2020. The 850 hPa specific humidity Hovmöller diagram spans 30°E–210°E and uses a 5°S–5°N average. The 20–100 day Lanczos filter uses daily data from 7 March 2017 through 25 December 2018.

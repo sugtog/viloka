@@ -44,11 +44,23 @@ pub(super) struct Variable {
     pub long_name: String,
     pub standard_name: String,
     pub units: String,
+    pub cell_methods: String,
     pub levels: Vec<f64>,
+}
+#[derive(Default)]
+pub(super) struct Bounds {
+    pub lon: Vec<[f64; 2]>,
+    pub lat: Vec<[f64; 2]>,
+    pub lev: Vec<[f64; 2]>,
+    pub time: Vec<[f64; 2]>,
 }
 pub(super) struct Descriptor {
     pub pattern: String,
     pub options: Options,
+    // GrADS は TDEF を要求する。Viloka の明示的な印がある場合だけ、
+    // 物理的な時刻軸のないデータとして読み直す。
+    pub time_absent: bool,
+    pub bounds: Bounds,
     pub header: u64,
     pub undef: f64,
     pub lon: Vec<f64>,
@@ -125,8 +137,46 @@ fn variable(text: &str, levels: &[f64], reverse: bool) -> Result<Variable> {
         long_name: long_name.trim().into(),
         standard_name: String::new(),
         units: units.trim().into(),
+        cell_methods: String::new(),
         levels,
     })
+}
+
+// Viloka が付けた数値だけのコメントを読む。通常の GrADS 制御ファイルは従来どおり扱う。
+fn viloka_bounds(text: &str, lengths: [usize; 4]) -> Result<Bounds> {
+    let mut bounds = Bounds::default();
+    for line in text.lines() {
+        let mut words = line.split_whitespace();
+        if words.next() != Some("*") || words.next() != Some("viloka_bounds") {
+            continue;
+        }
+        let (rows, n) = match words.next() {
+            Some("lon") => (&mut bounds.lon, lengths[0]),
+            Some("lat") => (&mut bounds.lat, lengths[1]),
+            Some("lev") => (&mut bounds.lev, lengths[2]),
+            Some("time") => (&mut bounds.time, lengths[3]),
+            _ => bail!("GrADS の座標境界の形状が不正です"),
+        };
+        let index = words
+            .next()
+            .context("GrADS の座標境界の形状が不正です")?
+            .parse::<usize>()?;
+        let a = number(words.next().context("GrADS の座標境界の形状が不正です")?)?;
+        let b = number(words.next().context("GrADS の座標境界の形状が不正です")?)?;
+        ensure!(
+            index == rows.len() && index < n && a != b && words.next().is_none(),
+            "GrADS の座標境界の形状が不正です"
+        );
+        rows.push([a, b]);
+    }
+    ensure!(
+        [&bounds.lon, &bounds.lat, &bounds.lev, &bounds.time]
+            .into_iter()
+            .zip(lengths)
+            .all(|(rows, n)| rows.is_empty() || rows.len() == n),
+        "GrADS の座標境界の形状が不正です"
+    );
+    Ok(bounds)
 }
 
 pub(super) fn parse(path: &Path, text: &str) -> Result<Descriptor> {
@@ -213,6 +263,9 @@ pub(super) fn parse(path: &Path, text: &str) -> Result<Descriptor> {
     }
     let (tline, args) = tdef.context("TDEF がありません")?;
     let times = clock::axis(args, options.calendar).with_context(|| context(tline))?;
+    let viloka = attr("global", "viloka_format") == Some("1");
+    let time_absent = viloka && attr("global", "viloka_time_axis") == Some("absent");
+    ensure!(!time_absent || times.len() == 1, "TDEF がありません");
     let (dline, pattern) = dset.context("DSET がありません")?;
     if options.template {
         clock::expand(pattern, times[0]).with_context(|| context(dline))?;
@@ -246,8 +299,31 @@ pub(super) fn parse(path: &Path, text: &str) -> Result<Descriptor> {
         Some("down") => true,
         _ => bail!("ctl の lev 属性 positive と units を確認してください"),
     };
+    let mut bounds = if viloka {
+        viloka_bounds(
+            text,
+            [
+                lon.len(),
+                lat.len(),
+                levels.len(),
+                if time_absent { 0 } else { times.len() },
+            ],
+        )?
+    } else {
+        Bounds::default()
+    };
+    if unit.eq_ignore_ascii_case("Pa")
+        || unit.eq_ignore_ascii_case("pascal")
+        || unit.eq_ignore_ascii_case("pascals")
+    {
+        for p in &mut bounds.lev {
+            p[0] /= 100.;
+            p[1] /= 100.;
+        }
+    }
     ensure!(!vars.is_empty(), "VARS がありません");
     let mut names = HashSet::new();
+    let mut original_names = HashSet::new();
     let vars = vars
         .into_iter()
         .map(|line| {
@@ -261,8 +337,25 @@ pub(super) fn parse(path: &Path, text: &str) -> Result<Descriptor> {
             if let Some(s) = attr(&var.name, "units") {
                 var.units = s.to_string()
             }
+            if let Some(s) = attr(&var.name, "cell_methods") {
+                var.cell_methods = s.to_owned()
+            }
             ensure!(
                 names.insert(var.name.to_ascii_lowercase()),
+                "{} 変数名が重複しています",
+                context(line)
+            );
+            if viloka && let Some(s) = attr(&var.name, "viloka_name") {
+                ensure!(
+                    !s.is_empty()
+                        && (s.as_bytes()[0].is_ascii_alphabetic() || s.as_bytes()[0] == b'_')
+                        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'),
+                    "GrADS の変数名を確認してください"
+                );
+                var.name = s.to_owned();
+            }
+            ensure!(
+                original_names.insert(var.name.clone()),
                 "{} 変数名が重複しています",
                 context(line)
             );
@@ -272,6 +365,8 @@ pub(super) fn parse(path: &Path, text: &str) -> Result<Descriptor> {
     Ok(Descriptor {
         pattern: pattern.into(),
         options,
+        time_absent,
+        bounds,
         header,
         undef: undef.context("UNDEF がありません")?,
         lon,

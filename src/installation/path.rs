@@ -71,7 +71,7 @@ fn entries(home: &Path, bin: &Path) -> Vec<(PathBuf, String)> {
 
 pub(super) fn clean(bin: &Path, dry_run: bool, en: bool) -> Result<()> {
     // 他のツールが同じディレクトリを使うときは PATH を外さない。
-    let shared = fs::read_dir(bin)?.any(|e| !e.is_ok_and(|e| dry_run && e.file_name() == "vl"));
+    let shared = fs::read_dir(bin)?.any(|e| !e.is_ok_and(|e| e.file_name() == "vl"));
     let home = env::var_os("HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute());
@@ -83,55 +83,59 @@ pub(super) fn clean(bin: &Path, dry_run: bool, en: bool) -> Result<()> {
         if !path.is_file() {
             continue;
         }
-        let Ok(text) = fs::read_to_string(&path) else {
-            continue;
-        };
+        let text = fs::read_to_string(&path)?;
         let block = format!("\n# Viloka\n{line}\n");
-        let Some((head, tail)) = text.split_once(&block) else {
+        if !text.contains(&block) {
             continue;
+        }
+        // install.sh はリンク先に追記する。リンク自体を残して同じ通常ファイルを編集する。
+        let target = path.canonicalize()?;
+        let target_meta = fs::symlink_metadata(&target)?;
+        ensure!(
+            target_meta.is_file()
+                && target_meta.nlink() == 1
+                && target_meta.uid() == unsafe { libc::geteuid() },
+            "本人が所有する通常のファイルを確認してください。{}",
+            path.display()
+        );
+        // 他のコマンドも利用する PATH 行は残し、Viloka の目印だけを外す。
+        let replacement = if shared {
+            format!("\n{line}\n")
+        } else {
+            String::new()
         };
-        if shared {
-            if en {
-                println!(
-                    "Keeping the PATH entry in {} because other tools use this directory.",
-                    path.display()
-                );
-            } else {
-                println!(
-                    "他のツールと共用のため、{} の PATH 設定を残します。",
-                    path.display()
-                );
-            }
-            continue;
-        }
-        if !meta.is_file() || meta.nlink() != 1 || meta.uid() != unsafe { libc::geteuid() } {
-            if en {
-                eprintln!(
-                    "Keeping the PATH entry in the linked or shared file {}",
-                    path.display()
-                );
-            } else {
-                eprintln!(
-                    "リンクまたは共有ファイルのため、{} の PATH 設定を残します。",
-                    path.display()
-                );
-            }
-            continue;
-        }
+        let updated = text.replace(&block, &replacement);
         if !dry_run {
-            let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
-            tmp.write_all(head.as_bytes())?;
-            tmp.write_all(tail.as_bytes())?;
-            tmp.as_file().set_permissions(meta.permissions())?;
+            let mut tmp = tempfile::NamedTempFile::new_in(target.parent().unwrap())?;
+            tmp.write_all(updated.as_bytes())?;
+            tmp.as_file().set_permissions(target_meta.permissions())?;
             ensure!(
                 super::id(&path.symlink_metadata()?) == super::id(&meta)
-                    && fs::read_to_string(&path)? == text,
+                    && path.canonicalize()? == target
+                    && super::id(&fs::symlink_metadata(&target)?) == super::id(&target_meta)
+                    && fs::read_to_string(&target)? == text,
                 "編集中に {} が変更されました",
                 path.display()
             );
-            tmp.persist(&path)?;
+            tmp.persist(&target)?;
         }
-        if en {
+        if shared && en {
+            println!(
+                "{} Viloka's marker in {}; the shared PATH entry is kept.",
+                if dry_run { "Would remove" } else { "Removed" },
+                path.display()
+            );
+        } else if shared {
+            println!(
+                "{} の Viloka の目印を{}。共有 PATH 設定は残します。",
+                path.display(),
+                if dry_run {
+                    "削除する予定です"
+                } else {
+                    "削除しました"
+                }
+            );
+        } else if en {
             println!(
                 "{} Viloka PATH entry in {}",
                 if dry_run { "Would remove" } else { "Removed" },
