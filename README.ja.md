@@ -228,4 +228,8 @@ save hov.png
 
 アンインストールするには、まず手元の PC で接続先ごとに `vl setup lab --remove` を実行し、自動表示の設定を解除します。[リリースページ](https://github.com/sugtog/viloka/releases/latest)からアーカイブをダウンロードして展開し、展開先のディレクトリで `./install.sh --uninstall` を実行します。
 
-[データと素材の出典](NOTICE.md)
+## ライセンスとクレジット
+
+Viloka は [MIT ライセンス](LICENSE) で配布しています。第三者のデータや素材の出典と利用条件は [NOTICE.md](NOTICE.md) をご覧ください。
+
+開発の一部に OpenAI Codex を使用しました。

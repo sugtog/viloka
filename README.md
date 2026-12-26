@@ -2,7 +2,7 @@
 
 [日本語](README.ja.md)
 
-**Viloka** is a fast, lightweight viewer for gridded weather, climate and ocean data on macOS and Linux. It combines a modern graphical interface with Unix-style commands and keyboard shortcuts.
+**Viloka** (pronounced *vee-LOH-kah*) is a fast, lightweight viewer for gridded weather, climate and ocean data on macOS and Linux. It combines a modern graphical interface with Unix-style commands and keyboard shortcuts.
 
 Use `vl` for a **quick look over SSH**. The server reads your netCDF, GRIB or GrADS grid files and runs the calculations. You see the plot on your laptop without downloading the dataset or setting up X11 forwarding. You can also open local files.
 
@@ -228,4 +228,8 @@ Run `vl update` on your laptop and on each server. Use `vl update --dry-run` to 
 
 To uninstall, first remove each automatic display entry with `vl setup lab --remove` on the laptop. Extract a [release archive](https://github.com/sugtog/viloka/releases/latest) and run `./install.sh --uninstall` in the extracted directory.
 
-[Data and asset credits](NOTICE.md)
+## License and credits
+
+Viloka is distributed under the [MIT License](LICENSE). See [NOTICE.md](NOTICE.md) for third-party credits and license terms.
+
+Parts of Viloka were developed with assistance from OpenAI Codex.
