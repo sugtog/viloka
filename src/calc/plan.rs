@@ -1,6 +1,6 @@
 //! 元変数の番号は変えず、参照する計算結果だけを後ろに並べる。
 //! 式・解析ごとに入力軸を確定し、その出力に対して次の処理の共通座標を取る。
-use super::{Expr, Formula, Parsed};
+use super::{Binary, Expr, Formula, Parsed, Unary};
 use crate::{
     analysis::stage::Stage,
     engine::processed::Processing,
@@ -25,6 +25,14 @@ pub(super) enum Step {
         window: Option<[Stamp; 2]>,
     },
     Process(usize, Processing),
+    /// 数式に通し直さず、座標・格子値・単位を保ったまま名前だけを付ける。
+    Named(usize, String),
+}
+
+pub(super) fn named_meta(mut m: Meta, name: &str) -> Meta {
+    m.name = name.to_owned();
+    m.long_name.clear();
+    m
 }
 
 impl Step {
@@ -32,7 +40,7 @@ impl Step {
         match self {
             Self::Formula(f) => &f.ids,
             Self::Analysis { inputs, .. } => inputs,
-            Self::Process(i, _) => std::slice::from_ref(i),
+            Self::Process(i, _) | Self::Named(i, _) => std::slice::from_ref(i),
         }
     }
     fn move_ids(&mut self, map: impl Fn(usize) -> usize) {
@@ -43,7 +51,7 @@ impl Step {
                     *n = map(*n);
                 }
             }
-            Self::Process(i, _) => *i = map(*i),
+            Self::Process(i, _) | Self::Named(i, _) => *i = map(*i),
         }
     }
     fn project(&self, fields: &[Meta]) -> Result<(Meta, usize)> {
@@ -60,6 +68,7 @@ impl Step {
                 op.project(&meta)
             }
             Self::Process(id, op) => op.project(&fields[*id]),
+            Self::Named(id, name) => Ok((named_meta(fields[*id].clone(), name), 1)),
         }
     }
 }
@@ -81,6 +90,18 @@ pub(super) fn scoped(m: &Meta, period: Option<[Stamp; 2]>) -> Result<(Meta, Rang
 impl Formula {
     pub(crate) fn is_advection(&self) -> bool {
         self.horizontal.is_some() || self.vertical.is_some()
+    }
+    /// 水平移流と鉛直移流の和も、直接求めた3次元移流と同じ発散色で示す。
+    pub(crate) fn inherit_sign(&mut self, expr: &Expr, plan: &Plan) {
+        fn signed(x: &Expr, plan: &Plan) -> bool {
+            match x {
+                Expr::Field(id) => plan.signed(*id),
+                Expr::Unary(Unary::Neg, a) | Expr::Integral(_, _, _, a) => signed(a, plan),
+                Expr::Binary(Binary::Add | Binary::Sub, a, b) => signed(a, plan) && signed(b, plan),
+                _ => false,
+            }
+        }
+        self.signed |= signed(expr, plan);
     }
     fn move_ids(&mut self, map: impl Fn(usize) -> usize) {
         for id in self
@@ -179,6 +200,13 @@ impl Plan {
     }
     pub(crate) fn process(&mut self, id: usize, op: Processing) -> Result<usize> {
         self.push(Step::Process(id, op))
+    }
+    pub(crate) fn named(&mut self, id: usize, name: &str) -> Result<usize> {
+        let source = match self.node(id) {
+            Some(Step::Named(i, _)) => *i,
+            _ => id,
+        };
+        self.push(Step::Named(source, name.to_owned()))
     }
     pub(crate) fn analyze(&mut self, id: usize, v: &View, m: &Meta) -> Result<usize> {
         use crate::analysis::Analysis as A;
@@ -299,7 +327,7 @@ impl Plan {
                 } => {}
                 Step::Analysis { .. } => return true,
                 Step::Process(_, p) if p.signed() => return true,
-                Step::Process(..) => {}
+                Step::Process(..) | Step::Named(..) => {}
             }
             let Some(&prev) = node.inputs().first().filter(|&&k| k < current) else {
                 return false;
@@ -359,6 +387,7 @@ impl Plan {
                         _ => format!("{op:?}").to_ascii_lowercase(),
                     },
                     Step::Process(_, p) => p.history(),
+                    Step::Named(..) => return Some(format!("{} = {inputs}", m.name)),
                 };
                 Some(format!("{} = {label} (inputs: {inputs})", m.name))
             })

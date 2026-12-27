@@ -106,6 +106,15 @@ impl Control {
             Menu::ConfirmRead(n) => self.read_dialog(n),
             Menu::Group(group) => self.group(group),
             Menu::Formula => unreachable!(),
+            Menu::NameResult => {
+                let mut p = form(
+                    s("計算結果に名前を付ける", "Name the last result"),
+                    String::new(),
+                    vec![(&s("変数名", "Variable name"), String::new())],
+                );
+                p.set_placeholder(0, s("例  hadv", "e.g. hadv"));
+                p
+            }
             Menu::Advection => self.advection_menu(),
             Menu::Components(verb) => self.component_form(verb),
             Menu::Vectors => self.vectors_menu(),
@@ -206,12 +215,12 @@ impl Control {
                     };
                     page.add(&loaded, label, kind, Choose(Box::new(v)))
                 }
-                for key in self.results.keys().filter(|n| self.named_result(n)) {
+                for (key, detail) in self.result_items() {
                     page.add(
                         &s("計算結果", "Results"),
                         key.clone(),
-                        "",
-                        ResultField(key.clone(), false),
+                        &detail,
+                        ResultField(key, false),
                     );
                 }
                 self.more_variables(&mut page, sources::Role::Plot);
@@ -878,6 +887,14 @@ impl Control {
             Group::Analysis => {
                 let calc = s("計算", "Calculations");
                 add(&calc, "数式", "Formula", Open(Menu::Formula));
+                if self.can_name_result() {
+                    add(
+                        &calc,
+                        "計算結果に名前を付ける…",
+                        "Name the last result…",
+                        Open(Menu::NameResult),
+                    );
+                }
                 let climate = s("気候値と偏差", "Climatology & anomaly");
                 if self.has_analysis_axis(Menu::Mean) {
                     add(&calc, "平均", "Mean", Open(Menu::Mean));

@@ -288,7 +288,9 @@ Variables can come from the same file or from different files. Viloka matches ti
 
 Each gradient, mean or integral uses the result of the previous step. For example, `gradient mag; integral lev 1000..500` integrates the gradient magnitude, which can differ from the gradient magnitude of the integral. To filter the gradient magnitude, calculate it first and then apply the filter.
 
-In a formula, `ans` refers to the current result, including earlier calculations, while a name such as `q` still refers to the input variable. You can insert the current result from **Results** in the formula editor. If a variable already uses `ans`, the editor shows the available name, for example `ans_`. Display units, color settings and the scale and offset used for plotting do not enter the calculation.
+Viloka keeps the last successful calculation in `ans`, including a formula used for contours. Changing the displayed variable leaves `ans` intact. For example, after computing a gradient, you can return to the original field and use `overlay ans` to draw the gradient as contours. If a calculation fails or you cancel it, the previous result is still available.
+
+In the formula editor, choose **Results** to insert `ans` or a named field. Input names such as `q` always refer to the original variables. If the input contains a variable called `ans`, the editor shows the next available name for the last calculation, for example `ans_`. Display units, color settings and the scale and offset used for plotting do not enter the calculation.
 
 For example, start with a map of specific humidity and matching horizontal wind and pressure velocity. In the plot window, calculate three-dimensional moisture advection and integrate it from 1000 to 500 hPa. The result is a mass tendency per unit area (kg m⁻² s⁻¹).
 
@@ -302,11 +304,39 @@ To overlay the water vapor mass in the same layer (kg m⁻²) as contours, enter
 overlay calc water = integral(q,lev,1000,500)
 ```
 
-In the GUI, press **+** and choose **Contour → Contour from a formula**. You can overlay an input variable, a new expression or a named result.
-
-Names are available while the dataset is open in this session. Choose a short identifier that does not conflict with an input, constant, function or reserved name. In this example, `overlay water` restores the contours after `overlay off`, and `main water` makes the water vapor mass the shaded field.
+In the GUI, press **+** and choose **Contour → Contour from a formula**. You can overlay an input variable, a new expression or a named result. In this example, `overlay water` restores the contours after `overlay off`, and `main water` makes the water vapor mass the shaded field.
 
 In another example, `calc qu = q*u` and `calc qv = q*v` define the two horizontal moisture flux components. With matching grids, coordinates and units, `convergence qu qv` computes their convergence and `wind qu qv` overlays the vectors. Supply the eastward component first and the northward component second.
+
+### Keep and combine analysis results
+
+To keep a result for later calculations, choose **Analysis → Name the last result…** or type `name` followed by a variable name. Naming a result leaves the plot unchanged. You can still use that name when the next calculation updates `ans`.
+
+For example, to compare horizontal and vertical moisture advection, start with pressure-level specific humidity `q`, horizontal wind `u` and `v`, and pressure velocity `w`. First calculate the horizontal component and use `name hadv` to keep it.
+
+```text
+vars q; advection horizontal u v; name hadv
+```
+
+Select `q` again so the vertical component also uses specific humidity as its input.
+
+```text
+vars q; advection vertical w; name vadv
+```
+
+Add the two components to obtain the three-dimensional advective tendency.
+
+```text
+calc total = hadv + vadv
+```
+
+To compare the components on the map, shade the horizontal component and draw the vertical component as contours.
+
+```text
+main hadv; overlay vadv
+```
+
+Names last while the dataset is open in this session. Start a name with a letter or underscore and use letters, digits and underscores. Avoid input names, constants, functions and reserved names. Reusing a name updates that entry without changing earlier calculations. If a file you add contains a variable with the same name, Viloka appends underscores to the saved name until it is unique and shows the new name.
 
 ## Save calculated data
 
@@ -388,7 +418,7 @@ The examples in this reference are independent. Substitute your own variable nam
 | Task | How it works | Examples |
 |---|---|---|
 | Data selection | `datasets` lists registered datasets. For file inputs, `add` opens a file browser. `details` shows metadata. | `vars q`, `vars u v` and `vars q u v` select a scalar, wind alone or both. |
-| Calculated fields | Use `ans` for the current result or reuse a name from `calc`. The two examples are independent. | `gradient lon; calc u*ans` multiplies the zonal gradient by the eastward wind. `calc u*q; integral lev 1000..500` integrates the zonal moisture flux. |
+| Calculated fields | Use `ans` for the last calculation. Keep a result with `name` or assign a name in `calc`. The two examples are independent. | `gradient lon; calc u*ans` multiplies the zonal gradient by the eastward wind. `calc u*q; integral lev 1000..500` integrates the zonal moisture flux. |
 | Layers | In `layers`, choose whether to interpolate mismatched horizontal grids. `overlay off` removes contours and `wind off` removes vectors. | `main q` selects specific humidity. `overlay u` adds contours, `overlay calc` opens the contour formula editor and `wind u v` adds arrows. |
 | Plot style | Choose filled contours, a colored mesh or contour lines. For contour labels, click the switch or press **← →**. | `style contourf`, `style pcolormesh` or `style contour`. `contour 0.7 blue off` sets line width and color and hides the labels. |
 | Vectors | Set spacing, length and color. On a vertical section, pair the horizontal component along the section with vertical velocity (`w`). | `vector 25 1.5 blue`. Use `wind u w` on longitude–level sections or `wind v w` on latitude–level sections. `vector vertical 2` doubles the vertical scale. |

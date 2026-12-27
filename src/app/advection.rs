@@ -491,7 +491,7 @@ impl Control {
             if let Some([a, b]) = heights {
                 self.notice = height_note(a, b, self.english())
             }
-            return Ok(effect);
+            return self.calculated(effect);
         }
         let fields = &self.original.fields;
         let source = if let Some(f) = self.view.analysis.formula() {
@@ -514,6 +514,6 @@ impl Control {
         if let Some([a, b]) = heights {
             self.notice = height_note(a, b, self.english())
         }
-        Ok(effect)
+        self.calculated(effect)
     }
 }

@@ -15,6 +15,13 @@ pub(super) enum Calculation {
     Advection(super::advection::Choice),
 }
 
+/// 重ね描きの編集を確定するまで、式を入力しただけでは ans を更新しない。
+pub(super) struct DraftFormula {
+    pub title: String,
+    pub label: Option<String>,
+    pub overlay: bool,
+}
+
 impl Control {
     pub(super) fn formula_text(&self) -> &str {
         // 移流の内部的な変数番号を入力式として見せない。
@@ -120,21 +127,27 @@ impl Control {
             let (mut build, parsed, info) = self.bind_results(parsed, &mut names, overlay)?;
             let mut f = Formula::bind(input, &parsed, &names, &info.fields, current)?;
             let spec = Arc::make_mut(&mut f);
+            spec.inherit_sign(&parsed.tree, &build.plan);
             spec.period = self.selected_period();
             spec.level = self.m().levels.get(self.view.z).copied();
+            let title = f.title.clone();
             let id = build.plan.formula(f)?;
             if overlay {
                 build.view.overlay = Some(id)
             } else {
                 build.view.var = id;
             }
-            self.draft_label = label.map(|name| (name, overlay));
+            self.draft_formula = Some(DraftFormula {
+                title,
+                label,
+                overlay,
+            });
             if overlay && self.editing_formula_layer() {
                 return self.edit_result(build, true);
             }
             let effect = self.commit_build(build, overlay);
             if effect.is_err() {
-                self.draft_label = None
+                self.draft_formula = None
             }
             return effect;
         }
@@ -154,9 +167,7 @@ impl Control {
                 .find_map(|&id| self.original.initial_periods.get(id).copied().flatten())
         };
         let result = self.switch_calculation(Analysis::Formula(spec))?;
-        if let Some(name) = label {
-            self.save_result(&name, self.view.var);
-        }
+        self.record_calculation(label, false)?;
         Ok(result)
     }
     pub(super) fn clear_formula(&mut self) -> Result<Effect> {

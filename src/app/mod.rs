@@ -181,9 +181,10 @@ impl App {
         login: bool,
         terminal: Option<tty::Terminal>,
         keys: Receiver<Key>,
-        c: Control,
+        mut c: Control,
         start: Instant,
     ) -> Result<Self> {
+        c.results.wait_for_frame = true;
         let painter = Painter::start();
         let trace = std::env::var_os("VILOKA_TRACE")
             .map(|s| {
@@ -749,6 +750,7 @@ impl App {
         self.stepping = false;
     }
     fn failed(&mut self, err: String) {
+        self.c.results.cancel();
         self.chain = None;
         self.adding = None;
         self.calculating = None;
@@ -1582,6 +1584,7 @@ impl App {
         Ok(())
     }
     fn show_picture(&mut self, pic: paint::Painting, now: Instant) {
+        self.c.results.display(&pic.frame.view);
         self.shown_at = now;
         self.history.confirm(&self.c, self.playing.is_some());
         self.cache.shown(&pic.frame);

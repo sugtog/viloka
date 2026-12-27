@@ -28,6 +28,9 @@ impl Control {
         if name == "calc" && !rest.is_empty() {
             return self.formula_command(rest);
         }
+        if name == "name" && (!rest.is_empty() || !self.can_name_result()) {
+            return self.name_result(rest);
+        }
         if name == "overlay" && (rest == "calc" || rest.starts_with("calc ")) {
             let formula = rest[4..].trim();
             return if formula.is_empty() {

@@ -283,7 +283,7 @@ impl Control {
             );
             found = true;
         }
-        if !self.results.is_empty() {
+        if !self.results.named.is_empty() {
             p.add(
                 &s("計算結果", "Results"),
                 s("東西・南北成分を名前で指定…", "Enter component names…"),
@@ -322,7 +322,8 @@ impl Control {
             analysis::apply_pair(&mut op, &self.original.fields, wind_verb(id), u, north)?;
             build.view.var = build.plan.analyze(u, &op, &self.original.fields[u])?;
             build.view.wind = None;
-            return self.commit_build(build, false);
+            let effect = self.commit_build(build, false)?;
+            return self.calculated(effect);
         }
         let mut v = self.view.clone();
         analysis::apply_pair(&mut v, &self.info.fields, wind_verb(id), u, north)?;
@@ -348,7 +349,8 @@ impl Control {
             if let Some(a) = next.analysis.axis() {
                 build.reduce(a)
             }
-            return self.commit_build(build, false);
+            let effect = self.commit_build(build, false)?;
+            return self.calculated(effect);
         }
         let mut v = self.view.clone();
         analysis::apply(&mut v, &self.info.fields, line, self.config.index_base)?;
@@ -357,7 +359,12 @@ impl Control {
 
     fn commit_analysis(&mut self, v: View) -> Result<Effect> {
         self.colors = Default::default();
-        self.set_axes(v)
+        let effect = self.set_axes(v)?;
+        if self.view.analysis == Analysis::None {
+            Ok(effect)
+        } else {
+            self.calculated(effect)
+        }
     }
 }
 

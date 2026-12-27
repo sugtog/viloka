@@ -8,44 +8,146 @@ use crate::{
     view::{Axis, Description, Mode, Pick},
 };
 use anyhow::{Context, Result, ensure};
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
-pub(super) struct Named {
+/// 名前は操作中のデータセットに属する。各結果の入力は計算時に確定するので、
+/// 後から ans や同じ名前を使っても先に作った式の意味は変わらない。
+#[derive(Default)]
+pub(super) struct Results {
+    pub named: BTreeMap<String, Arc<Field>>,
+    latest: Option<Arc<Field>>,
+    // 対話中は表示完了時に確定する。計算中に失敗・中止しても前の答えを残す。
+    pub wait_for_frame: bool,
+    pending: Option<(View, Option<String>, Arc<Field>)>,
+}
+
+impl Results {
+    fn publish(&mut self, label: Option<String>, field: Arc<Field>) {
+        if let Some(name) = label {
+            self.named.insert(name, field.clone());
+        }
+        self.latest = Some(field);
+    }
+
+    pub(super) fn display(&mut self, view: &View) {
+        if let Some((request, name, value)) = self.pending.take()
+            && crate::engine::same_values(&request, view)
+        {
+            self.publish(name, value);
+        }
+    }
+
+    pub(super) fn cancel(&mut self) {
+        self.pending = None;
+    }
+}
+
+pub(super) struct Field {
     plan: Arc<Plan>,
     result: usize,
-    detail: String,
+    title: String,
+    unit: String,
 }
 
 impl Control {
-    /// 元変数と同名の計算で、既存の数式を暗黙に別の値へ結び直さない。
+    pub(super) fn answer_key(&self) -> String {
+        Names::new(&self.original, self.config.index_base).current_key()
+    }
+
+    pub(super) fn name_hint(&self, name: &str) -> String {
+        let Some(f) = &self.results.latest else {
+            return String::new();
+        };
+        let warning = if self.results.named.contains_key(name.trim()) {
+            tr(
+                self.english(),
+                "同名の結果を更新　",
+                "Replace existing name   ",
+            )
+        } else {
+            String::new()
+        };
+        format!("{warning}{}   {}   {}", self.answer_key(), f.title, f.unit)
+    }
+
+    pub(super) fn can_name_result(&self) -> bool {
+        self.results.latest.is_some()
+    }
+
     pub(super) fn result_items(&self) -> Vec<(String, String)> {
-        let mut names = Names::new(&self.original, self.config.index_base);
         let mut items = Vec::new();
-        if self.chosen {
-            let mut key = "ans".to_owned();
-            while names.entries.contains_key(&key) {
-                key.push('_');
-            }
-            names
-                .entries
-                .insert(key.clone(), Symbol::Field(self.view.var));
-            let mut label = crate::render::names::Label::default();
-            label.result(&self.view, &self.info.fields, self.view.var);
+        if let Some(f) = &self.results.latest {
+            let label = tr(self.english(), "直近の計算", "Last calculation");
             items.push((
-                key,
-                format!(
-                    "{}   {}",
-                    tr(self.english(), "現在の結果", "Current result"),
-                    label.text
-                ),
+                self.answer_key(),
+                format!("{label}   {}   {}", f.title, f.unit),
             ));
         }
-        for (name, saved) in &self.results {
-            if names.available(name) {
-                items.push((name.clone(), saved.detail.clone()));
-            }
+        for (name, saved) in &self.results.named {
+            items.push((name.clone(), saved.unit.clone()));
         }
         items
+    }
+
+    pub(super) fn named_result(&self, name: &str) -> bool {
+        self.results.named.contains_key(name)
+            || self.can_name_result() && name.starts_with("ans") && self.answer_key() == name
+    }
+
+    fn import_result(&self, plan: &mut Plan, key: &str) -> Result<usize> {
+        let explicit = self.results.named.get(key);
+        let field = explicit
+            .or_else(|| {
+                self.results
+                    .latest
+                    .as_ref()
+                    .filter(|_| key == self.answer_key())
+            })
+            .context("計算結果の参照元を確認してください")?;
+        let id = plan.import(&field.plan, field.result)?;
+        if explicit.is_some() && field.title != key {
+            plan.named(id, key)
+        } else {
+            Ok(id)
+        }
+    }
+
+    /// 追加したファイルの同名変数は本来の名前で、以前の計算結果は空いている名前で参照する。
+    pub(super) fn resolve_result_names(&mut self) {
+        if self.results.named.is_empty() {
+            return;
+        }
+        let names = Names::new(&self.original, self.config.index_base);
+        let conflicts = self
+            .results
+            .named
+            .keys()
+            .filter(|n| !names.available(n))
+            .cloned()
+            .collect::<Vec<_>>();
+        if conflicts.is_empty() {
+            return;
+        }
+        let mut changes = Vec::new();
+        let saved = &mut self.results.named;
+        for old in conflicts {
+            let mut new = format!("{old}_");
+            while saved.contains_key(&new) || !names.available(&new) {
+                new.push('_');
+            }
+            changes.push(format!("{old} → {new}"));
+            let value = saved.remove(&old).unwrap();
+            saved.insert(new, value);
+        }
+        self.notice = format!(
+            "{}   {}",
+            tr(
+                self.english(),
+                "入力変数と重なった名前を変更しました",
+                "Renamed results matching input variables"
+            ),
+            changes.join(", ")
+        );
     }
 }
 
@@ -187,34 +289,92 @@ impl Control {
         Ok(build)
     }
 
-    pub(super) fn save_result(&mut self, name: &str, id: usize) {
+    /// 名前の追加ではデータを読まず、表示中の図も変更しない。
+    pub(super) fn name_result(&mut self, name: &str) -> Result<Effect> {
+        let name = name.trim();
+        let last = self
+            .results
+            .latest
+            .clone()
+            .context("先に解析または数式で計算してください")?;
         let names = Names::new(&self.original, self.config.index_base);
-        if !names.available(name) || matches!(name, "ans" | "off" | "calc" | "where") {
-            return;
-        }
-        let (plan, result) = if let Some(p) = self.view.analysis.plan() {
-            (p.clone(), id)
-        } else if let Some(f) = self.view.analysis.formula() {
-            let mut p = Plan::new(self.original.fields.len());
-            p.when = f.when;
-            p.level = f.level;
-            p.period = f.period;
-            let Ok(result) = p.formula(f.clone()) else {
-                return;
-            };
-            (Arc::new(p), result)
-        } else {
-            return;
-        };
-        let detail = format!("[{}]", crate::units::display(&self.info.fields[id].units));
-        self.results.insert(
-            name.to_string(),
-            Named {
-                plan,
-                result,
-                detail,
-            },
+        ensure!(
+            names.available(name),
+            "入力変数・定数・関数・予約名と重ならない変数名を指定してください（例 hadv）"
         );
+        let updated = self.results.named.insert(name.to_owned(), last).is_some();
+        self.panels.clear();
+        let status = if updated {
+            tr(self.english(), "計算結果を更新しました", "Updated result")
+        } else {
+            tr(self.english(), "計算結果に名前を付けました", "Named result")
+        };
+        self.notice = format!("{status}   {name}");
+        Ok(Effect::Idle)
+    }
+
+    /// 計算で生成した場だけを登録する。主変数の切替、描画、履歴移動は対象外。
+    pub(super) fn record_calculation(
+        &mut self,
+        label: Option<String>,
+        overlay: bool,
+    ) -> Result<()> {
+        let target = |v: &View| {
+            if overlay {
+                v.overlay.context("計算結果の参照元を確認してください")
+            } else {
+                Ok(v.var)
+            }
+        };
+        let view = &self.view;
+        let processed = view.filters.active()
+            || view.op != crate::view::Operation::Raw
+            || view.resample.is_some();
+        // 複数段の計算はすでに入力が確定している。名前を付けるためだけに
+        // 式を組み立て直したり、格子データを複製したりしない。
+        let (plan, result) = if let Some(plan) = view.analysis.plan().filter(|_| !processed) {
+            (plan.clone(), target(view)?)
+        } else {
+            let build = self.capture(view)?;
+            (Arc::new(build.plan), target(&build.view)?)
+        };
+        if !plan.derived(result) {
+            return Ok(());
+        }
+        let mut projected;
+        let output = if view.analysis.projected() && !processed {
+            &self.info.fields[target(view)?]
+        } else {
+            projected = (*self.original).clone();
+            plan.project(&mut projected)?;
+            &projected.fields[result]
+        };
+        let unit = crate::units::display(&output.units);
+        let field = Arc::new(Field {
+            plan,
+            result,
+            title: output.name.clone(),
+            unit: if unit.is_empty() {
+                unit
+            } else {
+                format!("[{unit}]")
+            },
+        });
+        let label =
+            label.filter(|name| Names::new(&self.original, self.config.index_base).available(name));
+        if self.results.wait_for_frame {
+            self.results.pending = Some((self.view.clone(), label, field));
+        } else {
+            self.results.publish(label, field);
+        }
+        Ok(())
+    }
+
+    pub(super) fn calculated(&mut self, effect: Effect) -> Result<Effect> {
+        if matches!(effect, Effect::Draw) {
+            self.record_calculation(None, false)?;
+        }
+        Ok(effect)
     }
 
     pub(super) fn result_names(&self) -> Names {
@@ -249,15 +409,7 @@ impl Control {
                 .get(index)
                 .context("計算結果の参照元を確認してください")?
                 .0;
-            let actual = if index == 0 && self.chosen {
-                build.view.var
-            } else {
-                let saved = self
-                    .results
-                    .get(key)
-                    .context("計算結果の参照元を確認してください")?;
-                build.plan.import(&saved.plan, saved.result)?
-            };
+            let actual = self.import_result(&mut build.plan, key)?;
             map.insert(id, actual);
         }
         parsed.map_inputs(&|id| map.get(&id).copied().unwrap_or(id));
@@ -338,16 +490,14 @@ impl Control {
             );
         }
         let effect = self.place_result(v, info)?;
-        if let Some((name, overlay)) = self.draft_label.take() {
-            let id = if overlay {
+        if let Some(formula) = self.draft_formula.take() {
+            let id = if formula.overlay {
                 self.view.overlay
             } else {
                 Some(self.view.var)
             };
-            if let Some(id) = id
-                && self.info.fields[id].name == name
-            {
-                self.save_result(&name, id);
+            if id.is_some_and(|id| self.info.fields[id].name == formula.title) {
+                self.record_calculation(formula.label, formula.overlay)?;
             }
         }
         Ok(effect)
@@ -485,23 +635,13 @@ impl Control {
 }
 
 impl Control {
-    pub(super) fn named_result(&self, name: &str) -> bool {
-        !name.is_empty()
-            && self.results.contains_key(name)
-            && Names::new(&self.original, self.config.index_base).available(name)
-    }
-
     pub(super) fn use_result(&mut self, name: &str, overlay: bool) -> Result<Effect> {
         if overlay {
             ensure!(!self.view.series, "時系列では重ね描きできません");
         }
         let editing = self.editing_layer();
         let mut build = self.capture(if editing { &self.draft } else { &self.view })?;
-        let saved = self
-            .results
-            .get(name)
-            .context("計算結果の参照元を確認してください")?;
-        let id = build.plan.import(&saved.plan, saved.result)?;
+        let id = self.import_result(&mut build.plan, name)?;
         if overlay {
             ensure!(
                 build.view.mode != Mode::Lines,
@@ -551,10 +691,9 @@ impl Control {
             _ => tr(en, "水平ベクトル", "Horizontal vectors"),
         };
         let names = self
-            .results
-            .keys()
-            .filter(|name| self.named_result(name))
-            .map(String::as_str)
+            .result_items()
+            .into_iter()
+            .map(|x| x.0)
             .collect::<Vec<_>>()
             .join(", ");
         super::panel::Panel::form(
@@ -585,14 +724,7 @@ impl Control {
             if *i < names.count {
                 return Ok(*i);
             }
-            if *i == names.count && self.chosen {
-                return Ok(build.view.var);
-            }
-            let entry = self
-                .results
-                .get(name)
-                .context("計算結果の参照元を確認してください")?;
-            build.plan.import(&entry.plan, entry.result)
+            self.import_result(&mut build.plan, name)
         };
         let (u, v) = (component(x)?, component(y)?);
         let info = build.projected(&self.original)?;
@@ -631,6 +763,11 @@ impl Control {
             build.view.var = build.plan.analyze(u, &op, a)?;
             build.view.wind = None;
         }
-        self.commit_build(build, drawing)
+        let effect = self.commit_build(build, drawing)?;
+        if drawing {
+            Ok(effect)
+        } else {
+            self.calculated(effect)
+        }
     }
 }

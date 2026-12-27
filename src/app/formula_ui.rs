@@ -96,28 +96,12 @@ impl Control {
                 back: 0,
             });
         }
-        let mut entries = self.result_items();
-        if overlay
-            && self.editing_layer()
-            && self.chosen
-            && let Some((_, description)) = entries.first_mut()
-        {
-            let current = self.capture(&self.draft).and_then(|build| {
-                let info = build.projected(&self.original)?;
-                Ok(info.fields[build.view.var].name.clone())
-            });
-            if let Ok(name) = current {
-                *description = format!("{}   {name}", tr(en, "主変数", "Main field"));
-            }
-        }
+        let entries = self.result_items();
         let results: Vec<_> = entries
             .into_iter()
             .map(|(name, detail)| item(&results, &name, detail, identifier(&name), 0))
             .collect();
-        let derived = self.view.analysis != crate::analysis::Analysis::None
-            || self.view.op != crate::view::Operation::Raw
-            || self.view.resample.is_some()
-            || self.view.filters.active();
+        let derived = self.can_name_result();
         if derived {
             items.splice(0..0, results);
         } else {
@@ -201,12 +185,12 @@ impl Control {
         let overlay = panel.formula_overlay();
         if !out.error {
             if text.trim().is_empty() {
-                let example = if overlay && self.chosen {
+                let example = if overlay && self.can_name_result() {
                     let m = self.m();
                     if m.nx() >= 2 && (!m.cyclic || m.nx() >= 3) {
-                        "dx(ans)".to_owned()
+                        format!("dx({})", self.answer_key())
                     } else {
-                        "2 * ans".to_owned()
+                        format!("2 * {}", self.answer_key())
                     }
                 } else {
                     self.original.fields.first().map_or_else(
@@ -224,7 +208,7 @@ impl Control {
                             } else {
                                 identifier(&m.name)
                             };
-                            format!("result = {name} * 2")
+                            format!("doubled = {name} * 2")
                         },
                     )
                 };
@@ -289,11 +273,11 @@ mod tests {
         assert!(control.chosen);
         let plain = control.formula_menu().prompt();
         assert_eq!(plain.menu[0], loaded);
-        assert!(plain.menu.iter().any(|name| name == "ans"));
+        assert!(!plain.menu.iter().any(|name| name == "ans"));
         assert!(!control.formula_menu().formula_overlay());
         assert!(!Panel::list(crate::app::Menu::Root, "Root", vec![]).formula_overlay());
 
-        control.view.op = crate::view::Operation::Anomaly;
+        control.submit_line("gradient lon")?;
         let mut contour = control.formula_layer_menu(true);
         assert!(contour.formula_overlay());
         let prompt = contour.prompt();

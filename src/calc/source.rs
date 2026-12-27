@@ -422,6 +422,11 @@ impl Bank {
             Step::Process(id, op) => {
                 op.source_with_reference(self.source(c, *id, None)?, reference, generation)
             }
+            Step::Named(id, name) => {
+                let mut src = self.source(c, *id, None)?;
+                src.meta = super::plan::named_meta(src.meta, name);
+                Ok(src)
+            }
         }
     }
 }

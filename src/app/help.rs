@@ -206,10 +206,18 @@ impl Control {
         add(&cmd, "解析", "Analysis", "analysis");
         add(
             &cmd,
-            "数式（ans は現在の結果）",
-            "Formula (ans = current result)",
+            "数式（ans は直近の計算結果）",
+            "Formula (ans = last calculation)",
             "calc",
         );
+        if self.can_name_result() {
+            add(
+                &cmd,
+                "計算結果に名前を付ける",
+                "Name the last result",
+                "name",
+            );
+        }
         if !v.series && v.mode != crate::view::Mode::Lines {
             add(
                 &cmd,
@@ -304,8 +312,8 @@ impl Control {
         );
         add(
             &ex,
-            "現在の計算結果を式に使う",
-            "Use the current result",
+            "直近の計算結果を式に使う",
+            "Use the last calculation",
             "calc 2*ans",
         );
         if fill {

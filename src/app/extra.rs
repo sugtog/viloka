@@ -77,6 +77,7 @@ impl App {
         c.cache = self.c.cache;
         c.remote_save = c.info.remote && self.c.remote_save;
         c.save_theme = self.c.save_theme;
+        c.results.wait_for_frame = true;
         self.c = c;
         self.screen.picture = None;
         self.history = Default::default();

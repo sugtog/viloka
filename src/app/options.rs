@@ -180,6 +180,9 @@ impl Control {
         self.anchor = None;
         self.inspect = None;
         self.view = v;
+        if spec.is_some() {
+            self.record_calculation(None, false)?;
+        }
         self.panels.clear();
         Ok(Effect::Draw)
     }

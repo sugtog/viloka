@@ -207,6 +207,8 @@ const MESSAGES: &[(&str, &str)] = &[
     ("変数 {} が見つかりません。", "Variable {} not found."),
     ("変数 {} がありません。vars で一覧を確認してください", "Variable {} not found. Check vars."),
     ("変数名を指定してください", "Enter a variable name"),
+    ("先に解析または数式で計算してください", "Run an analysis or a formula first"),
+    ("入力変数・定数・関数・予約名と重ならない変数名を指定してください（例 hadv）", "Use a valid name such as hadv. Avoid input variables, constants, functions and reserved names."),
     ("同じ変数を重複して指定できません", "Choose distinct variables"),
     ("同名の候補が複数あります。vars で選択してください", "Multiple variables share that name. Select one in vars."),
     ("vars で変数名と組み合わせを確認してください", "Check vars for available variables and combinations"),

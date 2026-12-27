@@ -153,8 +153,18 @@ impl Names {
             .or_insert(value);
     }
 
+    pub(crate) fn current_key(&self) -> String {
+        let mut key = "ans".to_owned();
+        while self.entries.contains_key(&key) {
+            key.push('_');
+        }
+        key
+    }
+
     pub(crate) fn available(&self, name: &str) -> bool {
         parser::identifier(name)
+            && !matches!(name, "ans" | "off" | "calc" | "where")
+            && !(name.starts_with("ans_") && name == self.current_key())
             && !self.entries.contains_key(name)
             && constants::get(name).is_none()
             && !parser::callable(name)
@@ -346,7 +356,7 @@ pub struct Formula {
     pub(crate) period: Option<[Stamp; 2]>,
     horizontal: Option<[usize; 2]>,
     vertical: Option<usize>,
-    gradient: bool,
+    signed: bool,
     pub(crate) input_planes: usize,
 }
 
@@ -396,7 +406,7 @@ impl Formula {
             period: None,
             horizontal: None,
             vertical: None,
-            gradient,
+            signed: gradient,
             input_planes: 0,
         }))
     }
@@ -409,7 +419,7 @@ impl Formula {
     }
 
     pub(crate) fn signed(&self) -> bool {
-        self.gradient || self.horizontal.is_some() || self.vertical.is_some()
+        self.signed || self.horizontal.is_some() || self.vertical.is_some()
     }
     /// 単一変数を移流するときの内部参照（@1 など）は、式や成分名に戻して記録する。
     pub(crate) fn export_operation(&self, fields: &[Meta], slot: usize) -> String {

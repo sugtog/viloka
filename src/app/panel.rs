@@ -679,7 +679,7 @@ impl Panel {
             return true;
         }
         match self.id {
-            Menu::NameView | Menu::AddFile => true,
+            Menu::NameView | Menu::NameResult | Menu::AddFile => true,
             Menu::SaveAs(_) => self.selected == 0,
             Menu::Batch => self.selected + 2 == self.fields.len(),
             Menu::Browse(_) => false,

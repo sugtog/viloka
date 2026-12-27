@@ -57,7 +57,7 @@ impl Control {
             return Vec::new();
         }
         let mut rows = self.wind_options_for(&self.view);
-        if self.view.map() && self.results.len() >= 2 {
+        if self.view.map() && self.results.named.len() >= 2 {
             rows.push((
                 tr(
                     self.english(),
@@ -100,12 +100,12 @@ impl Control {
             }
         };
         let results = |p: &mut Panel, overlay: bool| {
-            for key in self.results.keys().filter(|n| self.named_result(n)) {
+            for (key, detail) in self.result_items() {
                 p.add(
                     &s("計算結果", "Results"),
                     key.clone(),
-                    "",
-                    ResultField(key.clone(), overlay),
+                    &detail,
+                    ResultField(key, overlay),
                 );
             }
         };

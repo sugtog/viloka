@@ -48,6 +48,7 @@ const ROUTES: &[(&str, Operation)] = &[
     ("plot", Open(Menu::Group(Group::Plot))),
     ("analysis", Open(Menu::Group(Group::Analysis))),
     ("calc", Open(Menu::Formula)),
+    ("name", Open(Menu::NameResult)),
     ("advection", Open(Menu::Advection)),
     ("sections", Open(Menu::Group(Group::Sections))),
     ("mean", Open(Menu::Mean)),

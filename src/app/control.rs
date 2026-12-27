@@ -39,6 +39,7 @@ pub(super) enum Menu {
     ResampleInterval(crate::resample::Method),
     Gradient,
     Formula,
+    NameResult,
     Advection,
     Convergence,
     Divergence,
@@ -195,8 +196,8 @@ pub(super) struct Colors {
 pub(super) struct Control {
     pub info: Arc<Description>,
     pub original: Arc<Description>,
-    pub(super) results: std::collections::BTreeMap<String, super::results::Named>,
-    pub(super) draft_label: Option<(String, bool)>,
+    pub(super) results: super::results::Results,
+    pub(super) draft_formula: Option<super::formula::DraftFormula>,
     pub draft: View,
     pub config: Config,
     pub shown: Option<Arc<Frame>>,
@@ -242,7 +243,7 @@ impl Control {
         let mut c = Self {
             original: info.clone(),
             results: Default::default(),
-            draft_label: None,
+            draft_formula: None,
             info,
             draft: View::default(),
             remote_save,
@@ -377,13 +378,9 @@ impl Control {
                 }
             }
         }
+        // 変数切替時の座標は accept_layers で照合済み。ここで切替前の
+        // 計算結果番号を新しい元変数一覧の添字として使うことはできない。
         let m = &self.info.fields[view.var];
-        if self.chosen && catalog::compatible(self.m(), m) {
-            view.t = self.view.t;
-            view.z = self.view.z;
-            view.region = self.view.region;
-            view.projection = self.view.projection;
-        }
         self.colors = Default::default();
         view.palette = self.config.palettes.get(&m.name).cloned();
         self.reset_playback(m.nt());
@@ -830,6 +827,9 @@ impl Control {
         {
             self.split_preview(p, &mut prompt, format);
         }
+        if p.id == Menu::NameResult && !prompt.error {
+            prompt.note = self.name_hint(&prompt.line);
+        }
         if p.id == Menu::Batch && !prompt.error {
             self.batch_preview(p, &mut prompt);
         }
@@ -1110,7 +1110,7 @@ impl Control {
     }
     pub fn open(&mut self, id: Menu) {
         if id == Menu::Build {
-            self.draft_label = None;
+            self.draft_formula = None;
             self.draft = if self.chosen {
                 self.view.clone()
             } else {
@@ -1137,8 +1137,10 @@ impl Control {
                 Op::Climate
             };
             self.switch_quantity(&mut build.view, next);
-            return self.commit_build(build, true);
+            let effect = self.commit_build(build, true)?;
+            return self.calculated(effect);
         }
+        let climate = matches!(op, Clim(_) | Smooth);
         match op {
             Advect(choice) => return self.apply_advection(choice, true),
             ContourFormula => {
@@ -1172,7 +1174,7 @@ impl Control {
                     .last()
                     .is_some_and(|p| matches!(p.id, Menu::Common | Menu::Build))
                 {
-                    self.draft_label = None;
+                    self.draft_formula = None;
                 }
                 if self.panels.last().is_some_and(|p| p.required) {
                     return Ok(Effect::Quit);
@@ -1413,6 +1415,9 @@ impl Control {
         self.panels.clear();
         self.normalize_range_link(&self.view, &mut v);
         self.view = v;
+        if climate && self.view.op != Op::Raw {
+            self.record_calculation(None, false)?;
+        }
         Ok(Effect::Draw)
     }
     fn apply_form(&mut self, id: Menu) -> Result<Effect> {
@@ -1431,6 +1436,7 @@ impl Control {
                 );
             }
             Menu::Components(verb) => return self.component_command(verb, values),
+            Menu::NameResult => return self.name_result(&values[0]),
             Menu::AddFile => return self.source_command("add", &values[0]),
             Menu::Fixed(axes) => return self.section(axes, values),
             Menu::MeanRange(axis) | Menu::IntegralRange(axis) => {

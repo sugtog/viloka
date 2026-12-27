@@ -354,7 +354,13 @@ fn mass_fraction(m: &Meta) -> bool {
         return true;
     }
     if m.units.trim() != "1" {
-        return false;
+        // 比湿の勾配や移流を式の入力に戻す場合も、質量比の表記を保つ。
+        let unit = normalized(&m.units);
+        let mut words = unit.split_whitespace();
+        return matches!(
+            (words.next(), words.next()),
+            (Some("kg" | "g"), Some("kg^-1" | "kg-1")) | (Some("kg/kg" | "g/kg"), _)
+        );
     }
     let standard = m.standard_name.trim();
     if !matches!(standard, "" | "unknown" | "undefined") {

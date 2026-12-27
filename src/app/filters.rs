@@ -426,7 +426,8 @@ impl Control {
                 let mut build = self.capture(&self.view)?;
                 build.view.filters = filters;
                 build.view.levels = None;
-                return self.commit_build(build, true);
+                let effect = self.commit_build(build, true)?;
+                return self.calculated(effect);
             }
             let mut view = self.view.clone();
             view.filters = filters;
@@ -436,6 +437,9 @@ impl Control {
                 color.levels = None;
             }
             self.view = view;
+            if self.view.filters.active() {
+                self.record_calculation(None, false)?;
+            }
             self.panels.clear();
             Ok(Effect::Draw)
         } else {

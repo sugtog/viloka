@@ -91,12 +91,7 @@ impl Control {
             }
             if cmd != "wind" {
                 names.extend(self.original.fields.iter().map(|f| f.name.clone()));
-                names.extend(
-                    self.results
-                        .keys()
-                        .filter(|s| self.named_result(s))
-                        .cloned(),
-                );
+                names.extend(self.result_items().into_iter().map(|(key, _)| key));
                 for (key, name) in self.inventory() {
                     names.push(key.clone());
                     names.push(name.clone());
@@ -434,11 +429,7 @@ impl Control {
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned)
                 .collect::<Vec<_>>();
-            if parts.len() == 2
-                && parts
-                    .iter()
-                    .any(|key| self.named_result(key) || key == "ans" && self.has_result())
-            {
+            if parts.len() == 2 && parts.iter().any(|key| self.named_result(key)) {
                 return self.component_command(name, &parts);
             }
         }
@@ -716,6 +707,7 @@ impl App {
 impl Control {
     /// 履歴の時刻・気圧面の部分集合を保ったまま、後から追加した入力を選択可能にする。
     pub fn attach_available(&mut self) {
+        self.resolve_result_names();
         let n = self.original.fields.len();
         self.draft.rebase_results(n);
         if let Some(v) = &mut self.map {

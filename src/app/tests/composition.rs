@@ -455,3 +455,318 @@ fn filters_resampling_and_anomalies_follow_the_requested_scalar_operation() -> R
     }
     Ok(())
 }
+
+#[test]
+fn analysis_menu_keeps_result_without_redrawing_or_changing_the_field() -> Result<()> {
+    let mut s = Session::new()?;
+    s.wait()?;
+    s.command("gradient lon")?;
+    let old = s.app.c.view.clone();
+    let original = s
+        .app
+        .c
+        .shown
+        .as_ref()
+        .unwrap()
+        .layer(old.var)
+        .values
+        .clone();
+    let reads = s.engine.stores[0].reads();
+    s.command("analysis")?;
+    s.event(Event::Tick)?;
+    s.snapshot("name-analysis")?;
+    let row = s
+        .app
+        .c
+        .prompt(1)
+        .rows
+        .iter()
+        .position(|r| r.key == "name")
+        .context("計算結果に名前を付ける項目がありません")?;
+    s.click_row(row)?;
+    assert!(s.app.c.panels.last().unwrap().allows_ime());
+    s.keys([Paste("tx".into())])?;
+    s.event(Event::Tick)?;
+    s.snapshot("name-form")?;
+    s.keys([Enter])?;
+    assert!(s.app.c.panels.is_empty() && !s.app.busy);
+    assert_eq!(s.app.c.view, old);
+    assert_eq!(s.engine.stores[0].reads(), reads);
+    assert!(s.app.c.named_result("tx"));
+    let items = s.app.c.result_items();
+    assert!(
+        items
+            .iter()
+            .any(|(key, value)| key == "tx" && value.contains("K m⁻¹"))
+    );
+    s.command("analysis off")?;
+    s.command("calc")?;
+    s.keys([Down])?;
+    s.event(Event::Tick)?;
+    s.snapshot("name-results")?;
+    s.keys([Tab])?;
+    assert_eq!(s.app.c.prompt(1).line, "tx");
+    s.keys([Esc])?;
+    s.command("main tx")?;
+    let c = &s.app.c;
+    assert_eq!(c.m().name, "tx");
+    assert_eq!(c.shown.as_ref().unwrap().layer(c.view.var).values, original);
+    Ok(())
+}
+
+#[test]
+fn named_advection_components_can_be_combined_and_overlaid() -> Result<()> {
+    // 比湿は緯度・気圧に対して線形。南北風と鉛直 p 速度は一様。
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("fields.ctl");
+    std::fs::write(
+        &path,
+        "dset ^fields.dat
+undef -9999
+options little_endian
+xdef 4 linear 0 90
+ydef 3 linear -30 30
+zdef 3 levels 1000 750 500
+tdef 1 linear 00z01jan2018 6hr
+vars 4
+q 3 99 q [kg kg-1]
+u 3 99 u [m/s]
+v 3 99 v [m/s]
+w 3 99 w [Pa/s]
+endvars
+",
+    )?;
+    let mut bytes = vec![];
+    for n in 0..4 {
+        for p in [1000., 750., 500.] {
+            for lat in [-30., 0., 30.] {
+                let q = 0.004_f32 + 2e-6 * p + 2e-5 * lat;
+                let v = [q, 0., 2., 0.05][n];
+                for _ in 0..4 {
+                    bytes.extend(v.to_le_bytes())
+                }
+            }
+        }
+    }
+    std::fs::write(path.with_extension("dat"), bytes)?;
+    let mut e = Engine::open(&[path.to_string_lossy().into_owned()], false, None)?;
+    let mut c = Control::new(
+        Arc::new(e.info.clone()),
+        Config::default(),
+        History::default(),
+    );
+    for line in [
+        "vars q",
+        "lev 750",
+        "advection horizontal u v",
+        "name hadv",
+        "vars q",
+        "advection vertical w",
+        "name vadv",
+        "main hadv",
+        "overlay vadv",
+    ] {
+        c.submit_line(line)?;
+    }
+    let f = e.frame(&c.view, &mut |_, _| Ok(()))?;
+    let (a, b) = (c.view.var, c.view.overlay.unwrap());
+    assert_eq!(c.info.fields[a].name, "hadv");
+    assert_eq!(c.info.fields[b].name, "vadv");
+    let h = &f.layer(a).values;
+    let v = &f.layer(b).values;
+    let analytic_h = -2. * 2e-5 * 180. / (std::f64::consts::PI * crate::analysis::RADIUS);
+    let analytic_v = -0.05 * 2e-6 / 100.;
+    assert!((f64::from(h[4]) - analytic_h).abs() < 1e-14);
+    assert!((f64::from(v[4]) - analytic_v).abs() < 1e-14);
+    c.submit_line("overlay off")?;
+    c.submit_line("calc total = hadv + vadv")?;
+    assert_eq!(c.m().units, "kg kg⁻¹ s⁻¹");
+    assert_eq!(
+        crate::color::default_palette(c.m(), &c.view),
+        "cmocean.balance"
+    );
+    let sum = e.frame(&c.view, &mut |_, _| Ok(()))?;
+    c.submit_line("vars q")?;
+    c.submit_line("advection 3d u v w")?;
+    let direct = e.frame(&c.view, &mut |_, _| Ok(()))?;
+    for (i, &x) in sum.layer(sum.view.var).values.iter().enumerate() {
+        assert_eq!(x, h[i] + v[i]);
+        assert!((x - direct.layer(c.view.var).values[i]).abs() < 1e-14);
+    }
+    Ok(())
+}
+
+#[test]
+fn naming_rejects_ambiguous_keys_and_preserves_earlier_bindings() -> Result<()> {
+    let (mut e, mut c) = temperature()?;
+    assert!(c.submit_line("name raw").is_err());
+    c.submit_line("period #2..#6")?;
+    c.submit_line("mean time #1..#3")?;
+    let values = e
+        .frame(&c.view, &mut |_, _| Ok(()))?
+        .layer(c.view.var)
+        .values
+        .clone();
+    for key in [
+        "ans", "t", "where", "calc", "off", "g", "dx", "3days", "a b", "a+b",
+    ] {
+        assert!(c.submit_line(&format!("name {key}")).is_err(), "{key}");
+    }
+    assert!(c.results.named.is_empty());
+    c.submit_line("name 平均_3")?;
+    c.submit_line("analysis off")?;
+    c.submit_line("period all")?;
+    c.submit_line("calc saved = 2*平均_3")?;
+    c.submit_line("vars t")?;
+    c.submit_line("gradient lon")?;
+    c.submit_line("name 平均_3")?;
+    c.submit_line("main saved")?;
+    assert!(c.m().times.is_empty());
+    let f = e.frame(&c.view, &mut |_, _| Ok(()))?;
+    for (&x, &y) in f.layer(c.view.var).values.iter().zip(values.iter()) {
+        assert_eq!(x, 2. * y);
+    }
+    Ok(())
+}
+
+#[test]
+fn adding_an_input_cannot_hide_a_named_analysis() -> Result<()> {
+    let (mut e, mut c) = temperature()?;
+    let args = crate::catalog::extend(
+        &["tests/data/temp_6h.nc".into()],
+        &["tests/data/rain_30m.nc".into()],
+    )?;
+    let mut more = Engine::open(&args, false, None)?;
+    let key = more.info.fields[1].name.clone();
+    c.submit_line("gradient lat")?;
+    let values = e
+        .frame(&c.view, &mut |_, _| Ok(()))?
+        .layer(c.view.var)
+        .values
+        .clone();
+    c.submit_line(&format!("name {key}"))?;
+    c.submit_line(&format!("name {key}_"))?;
+    c.original = Arc::new(more.info.clone());
+    c.attach_available();
+    let new = format!("{key}__");
+    assert!(c.notice.contains(&new));
+    assert!(c.named_result(&format!("{key}_")));
+    assert!(!c.named_result(&key));
+    c.submit_line(&format!("main {new}"))?;
+    assert_eq!(c.m().name, new);
+    assert_eq!(
+        more.frame(&c.view, &mut |_, _| Ok(()))?
+            .layer(c.view.var)
+            .values,
+        values
+    );
+    Ok(())
+}
+
+#[test]
+fn ans_follows_calculations_not_the_display() -> Result<()> {
+    let (mut e, mut c) = temperature()?;
+    assert!(c.submit_line("calc ans + ans").is_err());
+    c.submit_line("gradient lon")?;
+    let first = e
+        .frame(&c.view, &mut |_, _| Ok(()))?
+        .layer(c.view.var)
+        .values
+        .clone();
+    assert!(c.named_result("ans"));
+    c.submit_line("vars t")?;
+    c.submit_line("name tx")?;
+    c.submit_line("gradient lat")?;
+    c.submit_line("calc double_y = 2 * ans")?;
+    c.submit_line("main tx")?;
+    c.submit_line("overlay ans")?;
+    let f = e.frame(&c.view, &mut |_, _| Ok(()))?;
+    let second = f.layer(c.view.overlay.unwrap()).values.clone();
+    assert_eq!(f.layer(c.view.var).values, first);
+    assert_ne!(second, first);
+    assert!(c.submit_line("calc ans + t").is_err());
+    c.submit_line("vars t")?;
+    c.submit_line("main ans")?;
+    assert_eq!(
+        e.frame(&c.view, &mut |_, _| Ok(()))?
+            .layer(c.view.var)
+            .values,
+        second
+    );
+    c.submit_line("calc diff = ans - double_y")?;
+    assert!(
+        e.frame(&c.view, &mut |_, _| Ok(()))?
+            .layer(c.view.var)
+            .values
+            .iter()
+            .all(|&x| x == 0.)
+    );
+    Ok(())
+}
+
+#[test]
+fn cancelled_calculation_does_not_replace_ans_or_explicit_names() -> Result<()> {
+    let mut s = Session::new()?;
+    s.wait()?;
+    s.command("calc twice = 2*t")?;
+    let before = s
+        .app
+        .c
+        .shown
+        .as_ref()
+        .unwrap()
+        .layer(s.app.c.view.var)
+        .values
+        .clone();
+    s.keys([Paste("calc twice = 3*t".into()), Enter])?;
+    assert!(s.app.busy);
+    s.keys([Ctrl('c')])?;
+    assert!(!s.app.busy);
+    s.command("vars t")?;
+    s.command("main ans")?;
+    let c = &s.app.c;
+    assert_eq!(c.shown.as_ref().unwrap().layer(c.view.var).values, before);
+    s.command("calc diff = ans - twice")?;
+    let c = &s.app.c;
+    assert!(
+        c.shown
+            .as_ref()
+            .unwrap()
+            .layer(c.view.var)
+            .values
+            .iter()
+            .all(|&x| x == 0.)
+    );
+    Ok(())
+}
+
+#[test]
+fn contour_calculation_becomes_ans_only_after_confirmation() -> Result<()> {
+    let mut s = Session::new()?;
+    s.wait()?;
+    s.command("gradient lon")?;
+    s.command("overlay calc")?;
+    s.keys([Paste("3*t".into()), Enter])?;
+    assert!(s.app.busy);
+    assert!(s.app.c.result_items()[0].1.contains("gradient"));
+    s.wait()?;
+    let id = s.app.c.view.overlay.unwrap();
+    let before = s.app.c.shown.as_ref().unwrap().layer(id).values.clone();
+    s.command("vars t")?;
+    s.command("name result")?;
+    s.command("calc diff = ans - result")?;
+    let c = &s.app.c;
+    assert!(
+        c.shown
+            .as_ref()
+            .unwrap()
+            .layer(c.view.var)
+            .values
+            .iter()
+            .all(|&x| x == 0.)
+    );
+    s.command("main result")?;
+    let c = &s.app.c;
+    assert_eq!(c.shown.as_ref().unwrap().layer(c.view.var).values, before);
+    Ok(())
+}
