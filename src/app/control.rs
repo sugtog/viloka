@@ -795,6 +795,12 @@ impl Control {
         if p.id == Menu::AddFile {
             prompt.filter_hint = tr(self.english(), "パス", "Path");
         }
+        if let Menu::SaveAs(format) = p.id
+            && format.data()
+            && !prompt.error
+        {
+            self.split_preview(p, &mut prompt, format);
+        }
         if p.id == Menu::Batch && !prompt.error {
             self.batch_preview(p, &mut prompt);
         }

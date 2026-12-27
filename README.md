@@ -225,7 +225,9 @@ Viloka matches times and levels by coordinate and requires the same horizontal g
 
 ## Save calculated data
 
-Press **Ctrl+S** and choose **NetCDF**, **GRIB2** or **GrADS**. You can also type `save nc`, `save grib2` or `save ctl` to open a form. **Blank fields use the current view.** Viloka saves every grid point in the selected coordinate ranges, including the full wind components and any contour overlay, in the units shown. Map projection, color limits and arrow spacing do not change the exported values.
+Press **Ctrl+S** and choose **NetCDF**, **GRIB2** or **GrADS**. You can also type `save nc`, `save grib2` or `save ctl` to open a form. **The light gray text in each blank axis field shows which coordinates Viloka will save.** Leave the field blank to use the current view, or type a different range.
+
+Viloka saves every grid point in the selected ranges, including the full wind components and any contour overlay, in the units shown. Map projection, color limits and arrow spacing do not change the exported values.
 
 | Example | What Viloka saves |
 |---|---|
@@ -237,7 +239,7 @@ Press **Ctrl+S** and choose **NetCDF**, **GRIB2** or **GrADS**. You can also typ
 
 The export range leaves the plot unchanged. Use `region all` for the entire map. To change a fixed section position or the bounds of a mean or integral, change the calculation first. Over SSH, `save destination` switches between your computer and the server.
 
-By default you get one dataset. To split it by the time labels in the data, enter `year`, `month` or `day` in **Split**, or add `split year`, `split month` or `split day` to the command. Viloka adds `_YYYY`, `_YYYYMM` or `_YYYYMMDD` before the extension. Calculations use the same input period across file boundaries. Each GrADS period gets a matching pair of files.
+**Split** defaults to **None** (one dataset). To group files by the timestamps in the data, click **Yearly**, **Monthly** or **Daily**, or use **←** and **→** on the Split row. The equivalent commands use `split year`, `split month` or `split day`. Viloka adds `_YYYY`, `_YYYYMM` or `_YYYYMMDD` before the extension. Calculations use the same input period across file boundaries. Each GrADS period gets a matching pair of files.
 
 - **NetCDF** is the most flexible choice for further analysis. Viloka writes losslessly compressed NetCDF-4 with CF coordinates, units, missing values and processing history.
 - **GRIB2** requires a regular latitude–longitude grid and Gregorian timestamps. Time averages and accumulations need known interval bounds. Viloka uses lossless packing where possible, including CCSDS compression when supported. Fields without a matching standard parameter and unit use local identifiers. Viloka preserves their names and units in the local section, which other readers may ignore. Use `unit native` to keep specific humidity in kg kg⁻¹ when that is the input unit.

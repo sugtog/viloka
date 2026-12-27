@@ -1,6 +1,6 @@
 //! CF 座標と物理量を netCDF-C で順不同に書き込む。
 use super::Grid;
-use crate::{nc::raw::Output, time::Calendar};
+use crate::{model::Plane, nc::raw::Output, time::Calendar};
 use anyhow::{Context, Result, ensure};
 use std::borrow::Cow;
 
@@ -60,14 +60,49 @@ fn calendar(c: Calendar) -> &'static str {
     }
 }
 
+// 量子化済みの格子では、同じ値の繰り返しを保った方がよく縮むことがある。
+// 最初の面・断面から離れた4か所を取る。差が小さければ通常のシャッフルを使う。
+fn use_shuffle(values: &[f32], width: usize) -> bool {
+    use zlib_rs::{DeflateConfig, ReturnCode, compress_bound, compress_slice};
+    const SIDE: usize = 64;
+    if values.len() < 65_536 || width < SIDE || values.len() / width < SIDE {
+        return true;
+    }
+    let height = values.len() / width;
+    let mut plain = Vec::with_capacity(4 * SIDE * SIDE * 4);
+    for k in [1, 3, 5, 7] {
+        let x = (width - SIDE) * k / 8;
+        let y = (height - SIDE) * k / 8;
+        for row in y..y + SIDE {
+            let start = row * width + x;
+            for &value in &values[start..start + SIDE] {
+                plain.extend(if value.is_finite() { value } else { f32::NAN }.to_le_bytes());
+            }
+        }
+    }
+    let mut shuffled = Vec::with_capacity(plain.len());
+    for byte in 0..4 {
+        shuffled.extend(plain[byte..].iter().step_by(4).copied());
+    }
+    let mut out = vec![0; compress_bound(plain.len())];
+    let mut size = |input: &[u8]| {
+        let (bytes, status) = compress_slice(&mut out, input, DeflateConfig::best_speed());
+        (status == ReturnCode::Ok).then_some(bytes.len())
+    };
+    match (size(&plain), size(&shuffled)) {
+        (Some(raw), Some(grouped)) => raw * 100 >= grouped * 97,
+        _ => true,
+    }
+}
+
 // 地図は各時刻・層を独立に読み、断面や地点系列は時間方向もまとめる。
 // 1チャンクを最大約64 KiBにして、部分読み込みの展開量を抑える。
 fn chunks(grid: &Grid) -> Vec<usize> {
     let large = grid.nx().min(grid.ny()) > 16 && grid.nx().saturating_mul(grid.ny()) > 16_384;
     let (y, x) = if large {
-        (grid.ny().min(64), grid.nx().min(256))
+        (grid.ny().min(64), grid.nx().min(128))
     } else {
-        (grid.ny().min(256), grid.nx().min(512))
+        (grid.ny().min(256), grid.nx().min(256))
     };
     let capacity = (16_384 / (x * y).max(1)).max(1);
     let mut shape = Vec::new();
@@ -75,7 +110,7 @@ fn chunks(grid: &Grid) -> Vec<usize> {
         let time = if grid.nt() > 1 && !large {
             grid.nt()
                 .min(capacity)
-                .min(if x == 1 && y == 1 { 2048 } else { 32 })
+                .min(if x == 1 && y == 1 { 4096 } else { 32 })
         } else {
             1
         };
@@ -151,6 +186,11 @@ fn coordinate(
     );
     let dim = out.dimension(name, values.len())?;
     let var = out.variable(name, true, &[dim])?;
+    // 長い時系列では、時刻と区間境界の倍精度配列が格子値よりも大きくなる。
+    let chunk = values.len().min(16_384);
+    if values.len() >= 1024 {
+        out.compress(var, &[chunk], 256 << 10, true)?;
+    }
     for &(key, value) in attrs {
         out.text(var, key, value)?;
     }
@@ -161,6 +201,9 @@ fn coordinate(
             true,
             &[dim, nv.context("netCDF の次元が不明です")?],
         )?;
+        if values.len() >= 1024 {
+            out.compress(bound, &[chunk, 2], 256 << 10, true)?;
+        }
         out.text(var, "bounds", &bound_name)?;
         pending.push((bound, bounds.iter().flatten().copied().collect()));
     }
@@ -169,7 +212,11 @@ fn coordinate(
 }
 
 impl Writer {
-    pub(super) fn create(tmp: &tempfile::NamedTempFile, grid: &Grid) -> Result<Self> {
+    pub(super) fn create(
+        tmp: &tempfile::NamedTempFile,
+        grid: &Grid,
+        samples: &[Plane],
+    ) -> Result<Self> {
         ensure!(
             grid.nx() > 0 && grid.ny() > 0 && !grid.fields.is_empty(),
             "netCDF の格子または変数がありません"
@@ -299,7 +346,11 @@ impl Writer {
                 "netCDF の変数名が座標名と重複しています"
             );
             let var = out.variable(&field.name, false, &dims)?;
-            out.compress(var, &chunks, cache)?;
+            let width = if grid.nx() == 1 { grid.ny() } else { grid.nx() };
+            let shuffle = samples
+                .get(vars.len())
+                .is_none_or(|v| use_shuffle(v, width));
+            out.compress(var, &chunks, cache, shuffle)?;
             out.nan_fill(var)?;
             for (key, value) in [
                 ("long_name", field.long_name.as_str()),
@@ -335,33 +386,39 @@ impl Writer {
     pub(super) fn write(
         &mut self,
         grid: &Grid,
-        t: usize,
-        z: usize,
+        [t, z]: [usize; 2],
+        [nt, nz]: [usize; 2],
         var: usize,
         values: &[f32],
     ) -> Result<()> {
         ensure!(
-            t < self.nt
-                && z < self.nz
+            nt > 0
+                && nz > 0
+                && nt <= self.nt.saturating_sub(t)
+                && nz <= self.nz.saturating_sub(z)
                 && var < self.vars.len()
-                && values.len() == self.plane
+                && (nt * nz).checked_mul(self.plane) == Some(values.len())
                 && grid.nx().checked_mul(grid.ny()) == Some(self.plane),
             "netCDF の書き込み範囲を確認してください"
         );
-        let index = (t * self.nz + z) * self.vars.len() + var;
-        ensure!(
-            !self.written[index],
-            "netCDF の面が重複しているか不足しています"
-        );
+        let index = |i: usize, j: usize| (i * self.nz + j) * self.vars.len() + var;
+        for i in t..t + nt {
+            for j in z..z + nz {
+                ensure!(
+                    !self.written[index(i, j)],
+                    "netCDF の面が重複しているか不足しています"
+                );
+            }
+        }
         let mut start = Vec::with_capacity(4);
         let mut count = Vec::with_capacity(4);
         if self.time {
             start.push(t);
-            count.push(1);
+            count.push(nt);
         }
         if self.level {
             start.push(z);
-            count.push(1);
+            count.push(nz);
         }
         start.extend([0, 0]);
         count.extend([grid.ny(), grid.nx()]);
@@ -378,7 +435,11 @@ impl Writer {
         };
         self.output
             .floats(self.vars[var], &start, &count, &values)?;
-        self.written[index] = true;
+        for i in t..t + nt {
+            for j in z..z + nz {
+                self.written[index(i, j)] = true;
+            }
+        }
         Ok(())
     }
 
@@ -408,12 +469,12 @@ mod tests {
             levels: vec![1000.; 37],
             ..Default::default()
         };
-        assert_eq!(chunks(&grid), [1, 1, 64, 256]);
+        assert_eq!(chunks(&grid), [1, 1, 64, 128]);
         grid.lat.truncate(1);
-        assert_eq!(chunks(&grid), [32, 1, 1, 512]);
+        assert_eq!(chunks(&grid), [32, 1, 1, 256]);
         grid.lon.truncate(1);
         grid.times.resize(8192, Stamp::default());
-        assert_eq!(chunks(&grid), [2048, 1, 1, 1]);
+        assert_eq!(chunks(&grid), [4096, 1, 1, 1]);
     }
 
     #[test]
@@ -464,12 +525,12 @@ mod tests {
         let tmp = tempfile::Builder::new()
             .suffix(".nc")
             .tempfile_in(dir.path())?;
-        let mut writer = Writer::create(&tmp, &grid)?;
+        let mut writer = Writer::create(&tmp, &grid, &[])?;
         let values = [9999., f32::MAX, f32::NAN, 0., -1., f32::INFINITY];
         for t in (0..2).rev() {
             for z in (0..2).rev() {
                 for var in (0..2).rev() {
-                    writer.write(&grid, t, z, var, &values)?;
+                    writer.write(&grid, [t, z], [1, 1], var, &values)?;
                 }
             }
         }
@@ -517,9 +578,9 @@ mod tests {
         let tmp = tempfile::Builder::new()
             .suffix(".nc")
             .tempfile_in(dir.path())?;
-        let mut writer = Writer::create(&tmp, &grid)?;
-        assert!(writer.write(&grid, 1, 0, 0, &[1.]).is_err());
-        writer.write(&grid, 0, 0, 0, &[42.])?;
+        let mut writer = Writer::create(&tmp, &grid, &[])?;
+        assert!(writer.write(&grid, [1, 0], [1, 1], 0, &[1.]).is_err());
+        writer.write(&grid, [0, 0], [1, 1], 0, &[42.])?;
         writer.finish()?;
         let mut sources = crate::open_file(tmp.path())?;
         assert_eq!(sources.len(), 1);

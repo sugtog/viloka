@@ -325,6 +325,51 @@ fn split_time_section_is_fetched_once_per_level_and_uses_consistent_names() -> R
 }
 
 #[test]
+fn netcdf_time_height_split_reuses_one_section_and_preserves_both_axes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut m = meta();
+    let start = Stamp::new(2020, 2, 29, 12, 0, 0, m.calendar)?;
+    m.times = (0..6)
+        .map(|i| start.add_seconds(i * 21600, m.calendar))
+        .collect::<Result<Vec<_>>>()?
+        .into();
+    let view = View {
+        axes: [Z, Time],
+        picks: [Some(Pick::Point(1)), Some(Pick::Point(0)), None, None],
+        ..Default::default()
+    };
+    let mut save = spec(dir.path(), Format::NetCdf);
+    save.ranges.split = Some(crate::export::Split::Month);
+    let mut calls = 0;
+    write_checked(
+        &save,
+        &view,
+        std::slice::from_ref(&m),
+        |page, count| {
+            calls += 1;
+            assert_eq!((page, count), (0, 6 * m.nz()));
+            Ok(vec![
+                (0..count).map(|x| x as f32).collect::<Vec<_>>().into(),
+            ])
+        },
+        &|| Ok(()),
+    )?;
+    assert_eq!(calls, 1);
+    for (prefix, times) in [("202002", 0..2), ("202003", 2..6)] {
+        let path = dir.path().join(format!("sample_{prefix}.nc"));
+        let mut field = crate::open_file(&path)?.remove(0);
+        assert_eq!(field.meta.times[..], m.times[times.clone()]);
+        assert_eq!(field.meta.levels, m.levels);
+        for (t, source_t) in times.enumerate() {
+            for z in 0..m.nz() {
+                assert_eq!(field.read(t, z)?[0], (source_t * m.nz() + z) as f32);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn large_time_sections_use_bounded_temporary_storage() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let n = 20001;

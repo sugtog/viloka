@@ -681,7 +681,13 @@ impl Output {
     }
 
     /// 物理量だけを可逆圧縮する。チャンクキャッシュは変数ごとの上限で制御する。
-    pub(crate) fn compress(&self, var: Id, chunks: &[usize], cache: usize) -> Result<()> {
+    pub(crate) fn compress(
+        &self,
+        var: Id,
+        chunks: &[usize],
+        cache: usize,
+        shuffle: bool,
+    ) -> Result<()> {
         let shape = self.vars.get(&var).context("netCDF の変数が不明です")?;
         ensure!(
             chunks.len() == shape.len()
@@ -692,7 +698,7 @@ impl Output {
             let chunking = a.define_chunks.context("netCDF の圧縮機能がありません")?;
             let deflate = a.define_deflate.context("netCDF の圧縮機能がありません")?;
             a.check(unsafe { chunking(self.root.unwrap(), var, 0, chunks.as_ptr()) })?;
-            a.check(unsafe { deflate(self.root.unwrap(), var, 1, 1, 1) })?;
+            a.check(unsafe { deflate(self.root.unwrap(), var, i32::from(shuffle), 1, 1) })?;
             if let Some(set_cache) = a.set_cache {
                 a.check(unsafe { set_cache(self.root.unwrap(), var, cache, 1009, 0.75) })?;
             }

@@ -25,6 +25,9 @@ pub(crate) const REVERSE_WIDTH: f64 = 40.;
 // 数式の区分と入力位置は、通常の候補行とは別のクリック位置を持つ。
 pub(crate) const FORMULA_GROUP: usize = usize::MAX - 4;
 pub(crate) const FORMULA_CURSOR: usize = usize::MAX / 2;
+// フォームの行と選択肢を1つのクリック ID に対応させる。
+pub(crate) const FORM_CHOICE: usize = usize::MAX / 4;
+pub(crate) const CHOICE_STRIDE: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Style {

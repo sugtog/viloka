@@ -110,7 +110,8 @@ fn title(prompt: &Prompt, width: usize) -> String {
 
 fn menu_row(prompt: &Prompt, i: usize, width: usize, detail_col: usize) -> String {
     let mark = if i == prompt.selected { "> " } else { "  " };
-    let mut label = format!("{mark}{}", clean(&prompt.menu[i]));
+    let text = &prompt.menu[i];
+    let mut label = format!("{mark}{}", clean(text));
     let Some(hint) = prompt.rows.get(i) else {
         return clip(&label, width);
     };
@@ -128,6 +129,43 @@ fn menu_row(prompt: &Prompt, i: usize, width: usize, detail_col: usize) -> Strin
     let col = width.min(76).max(suffix.width() + 10) - suffix.width();
     let left = clip(&label, col - 2);
     format!("{left}{}{suffix}", " ".repeat(col - left.width()))
+}
+
+fn print_row(out: &mut impl Write, prompt: &Prompt, i: usize, row: &str) -> io::Result<()> {
+    if let Some(hint) = prompt.rows.get(i)
+        && !hint.detail.is_empty()
+        && let Some((name, "")) = prompt.menu[i].split_once('　')
+    {
+        let mark = if i == prompt.selected { "> " } else { "  " };
+        let prefix = format!("{mark}{} ", clean(name));
+        if let Some(value) = row.strip_prefix(&prefix)
+            && env::var_os("NO_COLOR").is_none()
+        {
+            return write!(
+                out,
+                "{prefix}{}{value}{}",
+                Attribute::Dim,
+                Attribute::NormalIntensity
+            );
+        }
+    }
+    write!(out, "{row}")
+}
+
+#[test]
+fn form_choices_and_placeholders_are_visible_in_terminal_rows() {
+    let p = Prompt {
+        menu: vec!["Time　".into(), "Split　None Yearly [Monthly] Daily".into()],
+        rows: vec![crate::tty::RowHint {
+            detail: "2018-01-01 – 2018-12-31".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    assert!(menu_row(&p, 0, 80, 0).contains("2018-01-01 – 2018-12-31"));
+    let row = menu_row(&p, 1, 80, 0);
+    assert!(row.contains("None Yearly [Monthly] Daily"));
+    assert!(!row.contains("Split month"));
 }
 
 /// バイト位置を端末の表示桁に換算し、入力位置が常に見える範囲へスクロールする。
@@ -246,9 +284,11 @@ impl Screen {
                     } else {
                         write!(buf, "{}", Attribute::Reverse)?;
                     }
-                    write!(buf, "{row}{}\r\n", Attribute::Reset)?;
+                    print_row(&mut buf, prompt, i, &row)?;
+                    write!(buf, "{}\r\n", Attribute::Reset)?;
                 } else {
-                    write!(buf, "{row}\r\n")?
+                    print_row(&mut buf, prompt, i, &row)?;
+                    write!(buf, "\r\n")?;
                 }
             }
             room -= n;

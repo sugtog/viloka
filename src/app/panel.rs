@@ -4,6 +4,8 @@ use crate::{render::labels, tty::RowHint};
 use std::sync::Arc;
 
 mod files;
+#[cfg(test)]
+mod form_tests;
 mod formula;
 pub(super) use formula::FormulaItem;
 
@@ -12,6 +14,12 @@ struct Input {
     text: String,
     pos: usize,
     fresh: bool,
+}
+
+#[derive(Default)]
+struct FieldHint {
+    placeholder: String,
+    choices: Vec<(String, String)>,
 }
 impl Input {
     fn preset(text: String) -> Self {
@@ -152,6 +160,7 @@ pub(super) struct Panel {
     files: Option<Box<files::Files>>,
     formula: Option<Box<formula::Formula>>,
     fields: Vec<(String, Input)>,
+    field_hints: Vec<FieldHint>,
     filter: Input,
     flip_color: bool,
     initial: usize,
@@ -175,6 +184,7 @@ impl Panel {
             files: None,
             formula: None,
             fields: vec![],
+            field_hints: vec![],
             filter: Input::default(),
             flip_color: false,
             initial: 0,
@@ -195,6 +205,7 @@ impl Panel {
             key: shortcuts::hint(self.id, &op, self.rows.len() + 1),
             branch: matches!(op, Operation::Open(_) | Operation::ListVars(_))
                 || matches!(&op, Operation::SetUnit(unit) if unit == "interval"),
+            ..Default::default()
         };
         self.rows.push(Row { name, op, hint });
         self.shown = self.rows.len();
@@ -369,6 +380,46 @@ impl Panel {
             .collect();
         page.hint = hint.into();
         page
+    }
+    pub fn set_placeholder(&mut self, row: usize, text: String) {
+        self.field_hints
+            .resize_with(self.fields.len(), Default::default);
+        self.field_hints[row].placeholder = text;
+    }
+    /// 選択肢は保存値と表示名の組。先頭を既定値にする。
+    pub fn set_options(&mut self, row: usize, choices: Vec<(String, String)>) {
+        assert!(!choices.is_empty() && choices.len() <= crate::overlay::CHOICE_STRIDE);
+        self.field_hints
+            .resize_with(self.fields.len(), Default::default);
+        let input = &mut self.fields[row].1;
+        if !choices.iter().any(|(value, _)| *value == input.text) {
+            input.text.clone_from(&choices[0].0);
+            input.pos = input.text.len();
+        }
+        self.field_hints[row].choices = choices;
+    }
+
+    fn choice(&self, row: usize) -> Option<usize> {
+        let choices = &self.field_hints.get(row)?.choices;
+        choices
+            .iter()
+            .position(|(value, _)| *value == self.fields[row].1.text)
+    }
+
+    fn choose(&mut self, row: usize, choice: usize) {
+        let Some((value, _)) = self
+            .field_hints
+            .get(row)
+            .and_then(|h| h.choices.get(choice))
+        else {
+            return;
+        };
+        let field = &mut self.fields[row].1;
+        field.text.clone_from(value);
+        field.pos = field.text.len();
+        field.fresh = false;
+        self.selected = row;
+        self.error.clear();
     }
     pub fn required(mut self) -> Self {
         self.required = true;
@@ -565,11 +616,30 @@ impl Panel {
             p.details = Some((labels, self.tab));
         }
         let line = if self.is_form() {
-            p.menu = self
-                .fields
-                .iter()
-                .map(|(n, f)| format!("{n}　{}", f.text))
-                .collect();
+            for (i, (name, field)) in self.fields.iter().enumerate() {
+                let Some(hint) = self.field_hints.get(i) else {
+                    p.menu.push(format!("{name}　{}", field.text));
+                    continue;
+                };
+                let mut row = RowHint::default();
+                if let Some(choice) = self.choice(i) {
+                    row.choice = Some(choice);
+                    row.choices = hint
+                        .choices
+                        .iter()
+                        .map(|(_, label)| label.clone())
+                        .collect();
+                    let mut text = row.choices.clone();
+                    text[choice] = format!("[{}]", text[choice]);
+                    p.menu.push(format!("{name}　{}", text.join(" ")));
+                } else {
+                    p.menu.push(format!("{name}　{}", field.text));
+                    if field.text.is_empty() {
+                        row.detail.clone_from(&hint.placeholder);
+                    }
+                }
+                p.rows.push(row);
+            }
             &self.fields[self.selected].1
         } else {
             if let Some(coords) = &self.coords {
@@ -596,6 +666,10 @@ impl Panel {
         };
         p.line.clone_from(&line.text);
         p.cursor = line.pos;
+        if self.choice(self.selected).is_some() {
+            p.line.clear();
+            p.cursor = 0;
+        }
         p.error = !self.error.is_empty();
         p
     }
@@ -638,6 +712,16 @@ impl Panel {
                 return self.selected();
             }
             return self.formula_click(i);
+        }
+        if self.is_form()
+            && (crate::overlay::FORM_CHOICE..crate::overlay::FORMULA_CURSOR).contains(&i)
+        {
+            let n = i - crate::overlay::FORM_CHOICE;
+            self.choose(
+                n / crate::overlay::CHOICE_STRIDE,
+                n % crate::overlay::CHOICE_STRIDE,
+            );
+            return None;
         }
         if let Some(files) = &self.files {
             let row = files.start(self.selected).checked_add(i)?;
@@ -725,6 +809,26 @@ impl Panel {
         }
         if self.files.is_some() {
             return self.file_key(key);
+        }
+        if let Some(at) = self.choice(self.selected)
+            && matches!(key, Left | Right | Char(' '))
+        {
+            let n = self.field_hints[self.selected].choices.len();
+            let next = if key == Left {
+                (at + n - 1) % n
+            } else {
+                (at + 1) % n
+            };
+            self.choose(self.selected, next);
+            return None;
+        }
+        if self.choice(self.selected).is_some()
+            && !matches!(
+                key,
+                Esc | Enter | Up | Down | Tab | BackTab | Ctrl('p' | 'n')
+            )
+        {
+            return None;
         }
         if self.tabs.len() > 1
             && (matches!(key, Tab | BackTab)

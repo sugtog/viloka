@@ -122,6 +122,29 @@ fn collapsed_axes_cannot_be_expanded() -> Result<()> {
 }
 
 #[test]
+fn hints_follow_exported_points_fixed_slices_and_zoom() -> Result<()> {
+    let mut m = metadata();
+    let mut v = View {
+        region: [-95., 95., -4., 27.],
+        t: 1,
+        z: 1,
+        ..Default::default()
+    };
+    assert_eq!(range_hint(&v, &m, Axis::Lon)?, "90°W – 90°E");
+    assert_eq!(range_hint(&v, &m, Axis::Lat)?, "0°");
+    assert_eq!(range_hint(&v, &m, Axis::Z)?, "850 hPa");
+    assert_eq!(range_hint(&v, &m, Axis::Time)?, "1970-01-02 00:00 UTC");
+    m.cell_methods = "time: mean".into();
+    v.axes = [Axis::Time, Axis::Z];
+    v.op = crate::view::Operation::Climate;
+    v.zoom[Axis::Time as usize] = Some([3600., 172800.]);
+    v.zoom[Axis::Z as usize] = Some([690., 950.]);
+    assert_eq!(range_hint(&v, &m, Axis::Time)?, "1970-01-02 – 1970-01-03");
+    assert_eq!(range_hint(&v, &m, Axis::Z)?, "850 hPa – 700 hPa");
+    Ok(())
+}
+
+#[test]
 fn form_and_command_leave_the_view_unchanged() -> Result<()> {
     let mut engine = crate::engine::Engine::open(&["tests/data/temp_6h.nc".into()], false, None)?;
     let mut c = Control::new(
@@ -142,7 +165,7 @@ fn form_and_command_leave_the_view_unchanged() -> Result<()> {
     assert!(page.note.contains("current view"));
     assert_eq!(page.menu.len(), 6);
     assert!(page.menu.last().unwrap().contains("Split"));
-    assert!(page.note.contains("YYYYMM"));
+    assert!(!page.note.contains("YYYYMM"));
     let effect = c.submit_line("save result.nc time #1:#3 split month lev #1:#2")?;
     let Effect::Write(spec) = effect else {
         panic!("expected a data export")
@@ -151,9 +174,16 @@ fn form_and_command_leave_the_view_unchanged() -> Result<()> {
     assert_eq!(spec.ranges.time, Some([0, 2]));
     assert_eq!(spec.ranges.level, Some([0, 1]));
     assert!(matches!(spec.ranges.split, Some(Split::Month)));
-    let page = c.save_menu(Menu::SaveAs(Format::NetCdf));
-    let mut fields = page.values();
-    *fields.last_mut().unwrap() = "日".into();
+    let mut page = c.save_menu(Menu::SaveAs(Format::NetCdf));
+    assert_eq!(
+        page.prompt().rows[5].choices,
+        ["None", "Yearly", "Monthly", "Daily"]
+    );
+    page.key(Key::BackTab);
+    page.key(Key::Left);
+    assert!(c.menu_prompt(&page).note.contains("t_YYYYMMDD.nc"));
+    let fields = page.values();
+    assert_eq!(fields[1..], ["", "", "", "", "day"]);
     let Effect::Write(spec) = c.save_data_form(Format::NetCdf, &fields)? else {
         panic!("expected a data export")
     };

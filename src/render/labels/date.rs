@@ -91,6 +91,13 @@ pub(super) fn label(m: &Meta, i: usize, op: Operation) -> String {
     text
 }
 
+/// 時間境界ではなく、分割日にも使う出力時刻の両端を示す。気候値も保存時は年を含める。
+pub(crate) fn time_span(m: &Meta, first: usize, last: usize) -> String {
+    let precision = sample(m, first).2;
+    let end = (first != last).then_some(m.times[last]);
+    format_interval(m, m.times[first], end, precision, Operation::Raw)
+}
+
 /// 入力の標本間隔によらず、時間積分に使った実際の開始と終了を示す。
 pub(super) fn interval(m: &Meta, bounds: [f64; 2], op: Operation) -> String {
     let [Ok(start), Ok(end)] = bounds.map(|s| Stamp::default().add_seconds(s as i64, m.calendar))

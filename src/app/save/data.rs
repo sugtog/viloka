@@ -4,6 +4,7 @@ use crate::{
     commands,
     export::{DataRange, Split},
     model::Meta,
+    render::labels,
     view::{Axis, Pick, View},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -114,6 +115,39 @@ fn available(view: &View, m: &Meta, axis: Axis) -> bool {
                 && (view.varies(axis) || matches!(view.pick(axis), Pick::Point(_)))
         }
     }
+}
+
+// ドラッグした枠の端ではなく、保存処理が実際に選ぶ最初と最後の格子を示す。
+fn range_hint(view: &View, m: &Meta, axis: Axis) -> Result<String> {
+    let r = DataRange::default();
+    let (first, last) = match axis {
+        Axis::Lon | Axis::Lat => {
+            let (_, coords) = r.horizontal(view, m, axis)?;
+            let a = coords[0];
+            let b = coords[coords.len() - 1];
+            let angle = |x| {
+                if axis == Axis::Lon && b - a > 180. {
+                    format!("{}°", number(commands::decimal_angle(x)))
+                } else {
+                    labels::degree(x, axis == Axis::Lon)
+                }
+            };
+            (angle(a), angle(b))
+        }
+        Axis::Z | Axis::Time => {
+            let span = r.indices(view, m, axis)?;
+            let (a, b) = (span.start, span.end - 1);
+            if axis == Axis::Time {
+                return Ok(labels::time_span(m, a, b));
+            }
+            (labels::level(m, a), labels::level(m, b))
+        }
+    };
+    Ok(if first == last {
+        first
+    } else {
+        format!("{first} – {last}")
+    })
 }
 
 fn spatial_range(m: &Meta, axis: Axis, text: &str, base: usize) -> Result<[f64; 2]> {
@@ -309,7 +343,8 @@ impl Control {
             tr(en, "ファイル名", "File"),
             format!("{stem}.{}", format.suffix()),
         )];
-        for axis in self.data_axes() {
+        let axes = self.data_axes();
+        for &axis in &axes {
             let label = match axis {
                 Axis::Lon => tr(en, "経度 (lon)", "Longitude (lon)"),
                 Axis::Lat => tr(en, "緯度 (lat)", "Latitude (lat)"),
@@ -318,32 +353,16 @@ impl Control {
             };
             fields.push((label, String::new()));
         }
-        let can_split = available(&self.view, self.m(), Axis::Time);
+        let can_split = axes.contains(&Axis::Time);
         if can_split {
-            fields.push((
-                tr(en, "分割 (年/月/日)", "Split (year/month/day)"),
-                String::new(),
-            ));
+            fields.push((tr(en, "分割", "Split"), String::new()));
         }
-        let hint = if can_split {
-            format!(
-                "{} {}_YYYYMM.{}",
-                tr(
-                    en,
-                    "範囲が空欄なら現在の表示範囲の全格子。月別の例",
-                    "Blank ranges use the current view. Monthly example"
-                ),
-                if stem.len() <= 14 { &stem } else { "data" },
-                format.suffix(),
-            )
-        } else {
-            tr(
-                en,
-                "空欄は現在の表示範囲の全格子",
-                "Blank uses all grid points in the current view.",
-            )
-        };
-        Panel::form(
+        let hint = tr(
+            en,
+            "空欄は現在の表示範囲の全格子",
+            "Blank ranges use the current view.",
+        );
+        let mut panel = Panel::form(
             id,
             &format!("{}    {}", codec(format), self.location()),
             &hint,
@@ -351,7 +370,45 @@ impl Control {
                 .iter()
                 .map(|(label, value)| (label.as_str(), value.clone()))
                 .collect(),
-        )
+        );
+        for (i, &axis) in axes.iter().enumerate() {
+            let hint = range_hint(&self.view, self.m(), axis)
+                .unwrap_or_else(|_| tr(en, "範囲内に格子なし", "No grid points in view"));
+            panel.set_placeholder(i + 1, hint);
+        }
+        if can_split {
+            panel.set_options(
+                1 + axes.len(),
+                vec![
+                    (String::new(), tr(en, "分割しない", "None")),
+                    ("year".into(), tr(en, "年ごと", "Yearly")),
+                    ("month".into(), tr(en, "月ごと", "Monthly")),
+                    ("day".into(), tr(en, "日ごと", "Daily")),
+                ],
+            );
+        }
+        panel
+    }
+
+    pub(in crate::app) fn split_preview(&self, panel: &Panel, prompt: &mut Prompt, format: Format) {
+        let Some(choice) = prompt.rows.last().and_then(|row| row.choice) else {
+            return;
+        };
+        let pattern = match choice {
+            1 => "YYYY",
+            2 => "YYYYMM",
+            3 => "YYYYMMDD",
+            _ => return,
+        };
+        let values = panel.values();
+        let name = std::path::Path::new(&values[0]);
+        let stem = name.file_stem().and_then(|s| s.to_str()).unwrap_or("data");
+        let extension = name
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or(format.suffix());
+        let file = format!("{}_{pattern}.{extension}", middle_ellipsis(stem, 18));
+        prompt.note.push_str(&format!("    {file}"));
     }
 
     pub(super) fn data_command(&self, rest: &str) -> Result<Option<(Format, Vec<String>)>> {

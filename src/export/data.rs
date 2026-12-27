@@ -104,13 +104,48 @@ enum Writer {
 }
 
 impl Writer {
-    fn write(&mut self, grid: &Grid, t: usize, z: usize, var: usize, values: &[f32]) -> Result<()> {
-        match self {
-            Self::NetCdf(w) => w.write(grid, t, z, var, values),
-            Self::Grib2(w) => w.write(grid, t, z, var, values),
-            Self::Grads(w) => w.write(grid, t, z, var, values),
+    fn write(
+        &mut self,
+        grid: &Grid,
+        [t, z]: [usize; 2],
+        [nt, nz]: [usize; 2],
+        var: usize,
+        values: &[f32],
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<()> {
+        let n = grid.nx() * grid.ny();
+        ensure!(
+            values.len() == n * nt * nz,
+            "保存する格子の形状が一致しません"
+        );
+        // 受信済みの断面や時系列はまとめて渡す。長い断面でも中止を受け付ける。
+        if let Self::NetCdf(w) = self {
+            let stride = n * nz;
+            let step = (262_144 / stride).clamp(1, nt);
+            for (i, block) in values.chunks(stride * step).enumerate() {
+                check()?;
+                w.write(
+                    grid,
+                    [t + i * step, z],
+                    [block.len() / stride, nz],
+                    var,
+                    block,
+                )?;
+            }
+        } else {
+            for (k, plane) in values.chunks_exact(n).enumerate() {
+                check()?;
+                let (t, z) = (t + k / nz, z + k % nz);
+                match self {
+                    Self::Grib2(w) => w.write(grid, t, z, var, plane)?,
+                    Self::Grads(w) => w.write(grid, t, z, var, plane)?,
+                    Self::NetCdf(_) => unreachable!(),
+                }
+            }
         }
+        Ok(())
     }
+
     fn finish(self) -> Result<()> {
         match self {
             Self::NetCdf(w) => w.finish(),
@@ -175,40 +210,17 @@ pub(crate) fn write_checked(
             path,
             ..spec.clone()
         };
-        write_file(&one, &grid, &mut pending, check, |writer| {
-            let steps = if v.varies(Axis::Time) {
-                0..1
-            } else {
-                span.clone()
-            };
-            for level in 0..pages.count() / pages.times() {
-                for (t0, t) in steps.clone().enumerate() {
-                    check()?;
-                    let page = level * pages.times() + t;
-                    let planes = match &mut series {
-                        Some(held) => {
-                            held.part(page, span.start * n * nz..span.end * n * nz, check)?
-                        }
-                        None => fetch(page, len)?,
-                    };
-                    ensure!(
-                        planes.len() == grid.fields.len(),
-                        "保存する格子の形状が一致しません"
-                    );
-                    let count = if v.varies(Axis::Time) { span.len() } else { 1 };
-                    for (id, values) in planes.iter().enumerate() {
-                        ensure!(
-                            values.len() == n * nz * count,
-                            "保存する格子の形状が一致しません"
-                        );
-                        for (k, plane) in values.chunks_exact(n).enumerate() {
-                            check()?;
-                            writer.write(&grid, t0 + k / nz, level + k % nz, id, plane)?;
-                        }
-                    }
-                }
+        let (start, count) = if v.varies(Axis::Time) {
+            (0, span.len())
+        } else {
+            (span.start, 1)
+        };
+        write_file(&one, &grid, &mut pending, check, [count, nz], |t, z| {
+            let page = z * pages.times() + start + t;
+            match &mut series {
+                Some(held) => held.part(page, span.start * n * nz..span.end * n * nz, check),
+                None => fetch(page, len),
             }
-            Ok(())
         })?;
     }
     check()?;
@@ -220,12 +232,20 @@ fn write_file(
     grid: &Grid,
     pending: &mut Vec<files::Pending>,
     check: &dyn Fn() -> Result<()>,
-    write: impl FnOnce(&mut Writer) -> Result<()>,
+    [nt, nz]: [usize; 2],
+    mut read: impl FnMut(usize, usize) -> Result<Vec<Plane>>,
 ) -> Result<()> {
     let tmp = output_file(spec)?;
     let mut binary = None;
+    // netCDF は変数の定義時に圧縮条件を決める。先頭の値はそのまま書き出す。
+    let mut first = None;
     let mut writer = match spec.format {
-        Format::NetCdf => Writer::NetCdf(netcdf::Writer::create(&tmp, grid)?),
+        Format::NetCdf => {
+            let fields = read(0, 0)?;
+            let out = netcdf::Writer::create(&tmp, grid, &fields)?;
+            first = Some(fields);
+            Writer::NetCdf(out)
+        }
         Format::Grib2 => Writer::Grib2(grib2::Writer::create(&tmp, grid)?),
         Format::Grads => {
             let dest = spec.path.with_extension("dat");
@@ -239,7 +259,22 @@ fn write_file(
         }
         _ => bail!("出力形式を確認してください"),
     };
-    write(&mut writer)?;
+    for level in (0..grid.nz()).step_by(nz) {
+        for t in (0..grid.nt()).step_by(nt) {
+            check()?;
+            let fields = match first.take() {
+                Some(planes) => planes,
+                None => read(t, level)?,
+            };
+            ensure!(
+                fields.len() == grid.fields.len(),
+                "保存する格子の形状が一致しません"
+            );
+            for (id, values) in fields.iter().enumerate() {
+                writer.write(grid, [t, level], [nt, nz], id, values, check)?;
+            }
+        }
+    }
     writer.finish()?;
     check()?;
     // GrADS はバイナリを先に置き、記述子を最後に公開する。

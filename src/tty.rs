@@ -26,7 +26,13 @@ pub struct RowHint {
     pub group: String,
     pub key: String,
     pub branch: bool,
+    /// 項目の補足。フォームの空欄では、実際の保存範囲を示す。
     pub detail: String,
+    /// 画面のクリック用。端末へは選択中の項目を角括弧で示した行を送る。
+    #[serde(skip)]
+    pub choices: Vec<String>,
+    #[serde(skip)]
+    pub choice: Option<usize>,
     /// 詳細の変数名の行だけを書体の対象にする。単位・ファイル名・説明文は通常書体。
     #[serde(skip)]
     pub variable: bool,

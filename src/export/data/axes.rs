@@ -57,7 +57,7 @@ impl DataRange {
         Ok(p.first()..p.last() + 1)
     }
 
-    fn horizontal(self, v: &View, m: &Meta, a: Axis) -> Result<(Vec<usize>, Vec<f64>)> {
+    pub(crate) fn horizontal(self, v: &View, m: &Meta, a: Axis) -> Result<(Vec<usize>, Vec<f64>)> {
         let (explicit, src, k) = if a == Lon {
             (self.lon, &m.lon, 0)
         } else {

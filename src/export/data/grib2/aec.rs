@@ -122,8 +122,9 @@ fn library() -> Option<&'static Aec> {
 }
 
 pub(super) const FLAGS: u8 = 14; // 3-byte storage, MSB first, preprocessing
-pub(super) const BLOCK: u8 = 32;
-pub(super) const RSI: u16 = 128;
+// 参照区間は4,096標本のまま、ブロックごとの処理を減らす。
+pub(super) const BLOCK: u8 = 64;
+pub(super) const RSI: u16 = 64;
 
 pub(super) fn encode(p: Simple, values: &[f32], count: usize) -> Option<Vec<u8>> {
     if count < 8192 || p.bits == 0 || !decoder_supports_aec() {

@@ -373,6 +373,7 @@ fn descriptor(grid: &Grid, file: &str) -> Result<(String, String)> {
 }
 
 pub(crate) struct Writer {
+    buf: Vec<u8>,
     ctl: File,
     dat: File,
     head: String,
@@ -425,6 +426,8 @@ impl Writer {
         let dat = tmp_dat.reopen()?;
         dat.set_len(bytes)?;
         Ok(Self {
+            // 直接アクセスの配置は変えず、大きい面の書き込み回数を減らす。
+            buf: vec![0; cells.min(65_536) * 4],
             ctl: tmp_ctl.reopen()?,
             dat,
             head,
@@ -462,7 +465,7 @@ impl Writer {
         );
         let i = (t * self.nv + var) * self.nz + z;
         ensure!(!self.seen[i], "GrADS の格子面が重複しています");
-        let mut buf = [0u8; 16 * 1024];
+        let buf = &mut self.buf;
         let mut offset = i as u64 * self.cells as u64 * 4;
         for part in values.chunks(buf.len() / 4) {
             let bytes = &mut buf[..part.len() * 4];

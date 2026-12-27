@@ -3,6 +3,7 @@ use super::*;
 use crate::tty::RowHint;
 use std::ops::Range;
 mod details;
+mod fields;
 mod formula;
 
 const HEAD: f64 = 52.;
@@ -192,6 +193,13 @@ impl Paint<'_> {
             let (name, value) = label.split_once('　').unwrap_or((label, ""));
             self.label([left, base, column - left - 12.], name, 14., ink)?;
             let field = [column, base, right - column];
+            if value.is_empty()
+                && let Some(hint) = p.rows.get(i)
+                && !hint.detail.is_empty()
+                && (!active || p.line.is_empty())
+            {
+                return self.field_placeholder(field, &hint.detail, p, active);
+            }
             if active {
                 return self.edit(field, p, BODY);
             }
@@ -355,8 +363,15 @@ impl Paint<'_> {
                 self.label([x + INSET, top - 9., w - 2. * INSET], name, SMALL, t.muted)?;
             }
             let row = [x + PAD, top, w - 2. * PAD, row_height];
-            hits.push((i, row));
-            self.entry(row, p, i, field_column, colors, branches)?;
+            if let Some(column) = field_column
+                && p.rows.get(i).is_some_and(|hint| !hint.choices.is_empty())
+            {
+                self.field_choices(row, p, i, column, &mut hits)?;
+                hits.push((i, row));
+            } else {
+                hits.push((i, row));
+                self.entry(row, p, i, field_column, colors, branches)?;
+            }
             top += row_height;
         }
         let (offset, n) = p.page.unwrap_or((0, p.menu.len()));

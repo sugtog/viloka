@@ -230,6 +230,15 @@ fn data_form_exports_the_visible_grid_or_an_explicit_range_without_changing_the_
         Menu::SaveAs(crate::view::Format::NetCdf)
     );
     assert!(s.app.c.prompt(1).note.contains("現在の表示範囲"));
+    let prompt = s.app.c.prompt(1);
+    assert_eq!(prompt.rows[1].detail, "123.75°E – 146.25°E");
+    assert_eq!(prompt.rows[2].detail, "25.3125°N – 53.4375°N");
+    assert_eq!(prompt.rows[3].detail, "2022-12-31 00:00 UTC");
+    assert_eq!(prompt.rows[4].detail, "1000 hPa");
+    assert_eq!(
+        prompt.rows[5].choices,
+        ["分割しない", "年ごと", "月ごと", "日ごと"]
+    );
     s.snapshot("export-grid")?;
     let path = dir.path().join("clipped.nc");
     s.keys([Paste(path.to_string_lossy().into())])?;
@@ -277,6 +286,28 @@ fn data_form_exports_the_visible_grid_or_an_explicit_range_without_changing_the_
     let src = crate::open_file(&path)?.remove(0);
     assert_eq!((src.meta.nt(), src.meta.nz()), (3, 2));
     assert!(src.meta.lon.iter().all(|x| (60.0..=90.0).contains(x)));
+    s.keys([Ctrl('s')])?;
+    s.click_row(2)?;
+    let split = dir.path().join("part.nc");
+    s.keys([
+        Paste(split.to_string_lossy().into()),
+        Tab,
+        Tab,
+        Tab,
+        Paste("all".into()),
+    ])?;
+    s.click_row(overlay::FORM_CHOICE + 5 * overlay::CHOICE_STRIDE + 2)?;
+    assert_eq!(s.app.c.prompt(1).rows[5].choice, Some(2));
+    assert!(s.app.c.prompt(1).note.ends_with("part_YYYYMM.nc"));
+    s.snapshot("export-monthly")?;
+    s.click_row(usize::MAX)?;
+    s.wait()?;
+    assert!(!split.exists());
+    for month in ["202212", "202301"] {
+        let file = dir.path().join(format!("part_{month}.nc"));
+        let saved = crate::open_file(&file)?.remove(0);
+        assert_eq!(saved.meta.nt(), 4);
+    }
     assert_eq!(s.app.c.view, original);
     Ok(())
 }

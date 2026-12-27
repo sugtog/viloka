@@ -1,5 +1,6 @@
 //! 値と単位の重複を避け、軸に現れない情報だけを図の上に置く。
 mod date;
+pub(crate) use date::time_span;
 
 use super::{
     Pen,
