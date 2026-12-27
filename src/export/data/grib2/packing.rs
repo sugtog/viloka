@@ -35,9 +35,30 @@ impl Simple {
         let reference = f64::from(self.reference);
         let binary = 2_f64.powi(i32::from(self.binary));
         let decimal = 10_f64.powi(-i32::from(self.decimal));
+        // GDAL などは符号付き32ビット整数に展開し、倍率と加算も単精度で処理する。
+        let b = binary as f32;
+        let d = decimal as f32;
+        if self.bits > 31 || !b.is_normal() || !(b * d).is_normal() {
+            return false;
+        }
         values.iter().copied().filter(|x| x.is_finite()).all(|x| {
-            let y = (reference + f64::from(code.get(x)) * binary) * decimal;
-            (y as f32).to_bits() == x.to_bits()
+            let n = code.get(x);
+            let y = (reference + f64::from(n) * binary) * decimal;
+            if n >= (1 << self.bits) || (y as f32).to_bits() != x.to_bits() {
+                return false;
+            }
+            // 5.0 は和に十進倍率を掛ける。5.42 は基準値と倍率を先に換算する実装もある。
+            let k = n as f32;
+            let simple = (self.reference + k * b) * d;
+            if simple.to_bits() != x.to_bits() {
+                return false;
+            }
+            self.decimal == 0 || {
+                let r = self.reference * d;
+                let step = b * d;
+                (r + k * step).to_bits() == x.to_bits()
+                    && k.mul_add(step, r).to_bits() == x.to_bits()
+            }
         })
     }
     #[cfg(test)]
@@ -55,21 +76,21 @@ fn binary_exponent(d: f64) -> i16 {
 }
 fn width(max: f64, reference: f32, exponent: i16) -> Option<u8> {
     let q = (max - f64::from(reference)) * 2_f64.powi(-i32::from(exponent));
-    if !q.is_finite() || q < 0. || q > f64::from(u32::MAX) {
+    if !q.is_finite() || q < 0. || q > f64::from(i32::MAX) {
         return None;
     }
     let q = q.round() as u32;
     Some((u32::BITS - q.leading_zeros()) as u8)
 }
-fn binary(values: &[f32], min: f32, max: f32) -> Option<Simple> {
+fn binary(values: &[f32], reference: f32, max: f32) -> Option<Simple> {
     let mut e = i16::MAX;
     for x in values.iter().copied().filter(|x| x.is_finite()) {
-        let d = f64::from(x) - f64::from(min);
+        let d = f64::from(x) - f64::from(reference);
         if d > 0. {
             let next = binary_exponent(d);
             if next < e {
                 e = next;
-                width(f64::from(max), min, e)?;
+                width(f64::from(max), reference, e)?;
             }
         }
     }
@@ -77,10 +98,10 @@ fn binary(values: &[f32], min: f32, max: f32) -> Option<Simple> {
         e = 0;
     }
     let p = Simple {
-        reference: min,
+        reference,
         binary: e,
         decimal: 0,
-        bits: width(f64::from(max), min, e)?,
+        bits: width(f64::from(max), reference, e)?,
     };
     p.matches_all(values).then_some(p)
 }
@@ -152,6 +173,11 @@ pub(super) fn choose(values: &[f32], min: f32, max: f32, count: usize) -> Option
     let mut choices = Vec::new();
     if let Some(p) = binary(values, min, max) {
         choices.push(p);
+    } else if min > 0.
+        && let Some(p) = binary(values, 0., max)
+    {
+        // 正の場では、基準値を 0 に取ると復号時の桁落ちを避けられる場合がある。
+        choices.push(p);
     }
     for d in 1..=9 {
         if let Some(p) = decimal(values, min, max, d, stride) {
@@ -217,6 +243,45 @@ pub(super) fn write(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packed_codes_are_portable_to_signed_and_single_precision_decoders() {
+        // 基準値0、刻み2^-27で16以上を表すと32ビット整数の最上位ビットが立つ。
+        let q = [0., 2.0_f32.powi(-27), 1., 16.5];
+        assert!(choose(&q, 0., 16.5, q.len()).is_none());
+
+        // 25 bit の差分を f32 に丸めてから基準値を足すと 1 ULP ずれる海面水温。
+        let sst = [7.46_f32, 25.789999, 25.949999, 31.26];
+        let old = Simple {
+            reference: sst[0],
+            binary: -20,
+            decimal: 0,
+            bits: 25,
+        };
+        assert!(!old.matches_all(&sst));
+        let p = choose(&sst, sst[0], sst[3], sst.len()).unwrap();
+        assert!(p.bits <= 31);
+        for x in sst {
+            let code = p.encoder().get(x) as f32;
+            let decoded = (p.reference + code * 2.0_f32.powi(p.binary.into()))
+                * 10.0_f32.powi(-i32::from(p.decimal));
+            assert_eq!(decoded.to_bits(), x.to_bits());
+        }
+    }
+
+    #[test]
+    fn decimal_scaling_must_round_trip_in_both_operation_orders() {
+        // 単精度では (1 + 6) × 0.1 と 0.1 + 6 × 0.1 が異なる。
+        let p = Simple {
+            reference: 1.,
+            binary: 0,
+            decimal: 1,
+            bits: 3,
+        };
+        assert!(!p.matches_all(&[0.1, 0.7]));
+        assert!(p.matches_all(&[0.1, 0.2]));
+    }
+
     #[test]
     fn exact_and_fallback() {
         for a in [
