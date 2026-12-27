@@ -328,6 +328,27 @@ fn field_unit(m: &Meta) -> Option<Unit> {
     unit(raw)
 }
 
+/// 気圧積分の係数には dp/g を使う。入力が SI 尺度なら数値を変えずに単位を整理できる。
+pub(crate) fn pressure_integral_unit(m: &Meta) -> Option<String> {
+    let input = field_unit(m)?;
+    if input.scale != 1. || crate::units::canonical(&m.units) == Some("°C") {
+        return None;
+    }
+    Some(input.dim.product(MASS.product(LENGTH, -2.), 1.).label())
+}
+
+/// 名前で指定した東西・南北成分の発散、収束、回転は単位を長さで割る。
+pub(crate) fn vector_gradient_unit(m: &Meta) -> Option<String> {
+    let unit = field_unit(m)?;
+    if unit.scale != 1.
+        || m.units.is_empty()
+        || matches!(crate::units::canonical(&m.units), Some("°C"))
+    {
+        return None;
+    }
+    Some(unit.dim.product(LENGTH, -1.).label())
+}
+
 fn mass_fraction(m: &Meta) -> bool {
     if matches!(crate::units::canonical(&m.units), Some("kg/kg" | "g/kg")) {
         return true;
@@ -387,10 +408,17 @@ fn coordinate(coord: Coord, grid: &Meta, integral: bool) -> Result<Dim> {
 }
 
 #[derive(Clone, Copy)]
+enum Temperature {
+    Absolute,
+    Difference,
+}
+
+#[derive(Clone, Copy)]
 struct Measure {
     dim: Option<Dim>,
     number: Option<f64>,
     fraction: bool,
+    temperature: Option<Temperature>,
 }
 
 impl Measure {
@@ -399,6 +427,7 @@ impl Measure {
             dim: None,
             number: None,
             fraction: false,
+            temperature: None,
         }
     }
 
@@ -439,6 +468,7 @@ fn measure(tree: &Expr, fields: &[Meta], grid: &Meta) -> Result<Measure> {
             dim: Some(ONE),
             number: Some(*n),
             fraction: false,
+            temperature: None,
         },
         Expr::Constant(name) => {
             let c =
@@ -448,6 +478,14 @@ fn measure(tree: &Expr, fields: &[Meta], grid: &Meta) -> Result<Measure> {
                     dim: Some(u.dim),
                     number: u.dim.matches(ONE).then_some(c.value),
                     fraction: false,
+                    temperature: u
+                        .dim
+                        .matches(TEMP)
+                        .then_some(if c.name == "CELSIUS_OFFSET" {
+                            Temperature::Difference
+                        } else {
+                            Temperature::Absolute
+                        }),
                 },
                 None => Measure::unknown(),
             }
@@ -461,6 +499,11 @@ fn measure(tree: &Expr, fields: &[Meta], grid: &Meta) -> Result<Measure> {
                     dim: Some(u.dim),
                     number: None,
                     fraction: mass_fraction(m),
+                    temperature: u.dim.matches(TEMP).then_some(if crate::color::anomaly(m) {
+                        Temperature::Difference
+                    } else {
+                        Temperature::Absolute
+                    }),
                 },
                 None => Measure::unknown(),
             }
@@ -501,6 +544,13 @@ fn measure(tree: &Expr, fields: &[Meta], grid: &Meta) -> Result<Measure> {
                 dim,
                 number,
                 fraction: value.fraction && matches!(op, Unary::Neg | Unary::Abs),
+                temperature: match (op, value.temperature) {
+                    (Unary::Neg | Unary::Abs, Some(Temperature::Difference)) => {
+                        Some(Temperature::Difference)
+                    }
+                    (Unary::Abs, Some(Temperature::Absolute)) => Some(Temperature::Absolute),
+                    _ => None,
+                },
             }
         }
         Expr::Binary(op, a, b) => {
@@ -543,6 +593,23 @@ fn measure(tree: &Expr, fields: &[Meta], grid: &Meta) -> Result<Measure> {
                         number,
                         fraction: left.fraction && (right.fraction || right.number.is_some())
                             || right.fraction && left.number.is_some(),
+                        temperature: match (*op, left.temperature, right.temperature) {
+                            (Sub, Some(Temperature::Absolute), Some(Temperature::Absolute))
+                            | (_, Some(Temperature::Difference), Some(Temperature::Difference)) => {
+                                Some(Temperature::Difference)
+                            }
+                            (Add, Some(Temperature::Absolute), Some(_))
+                            | (Add, Some(_), Some(Temperature::Absolute))
+                            | (Sub, Some(Temperature::Absolute), Some(Temperature::Difference)) => {
+                                Some(Temperature::Absolute)
+                            }
+                            (_, Some(t), None) if right.number.is_some() => Some(t),
+                            (Add, None, Some(t)) if left.number.is_some() => Some(t),
+                            (Sub, None, Some(Temperature::Difference)) if left.number.is_some() => {
+                                Some(Temperature::Difference)
+                            }
+                            _ => None,
+                        },
                     }
                 }
                 Mul | Div => {
@@ -555,6 +622,13 @@ fn measure(tree: &Expr, fields: &[Meta], grid: &Meta) -> Result<Measure> {
                         number,
                         fraction: left.fraction && !right.fraction
                             || *op == Mul && right.fraction && !left.fraction,
+                        temperature: if right.dim.is_some_and(|d| d.matches(ONE)) {
+                            left.temperature
+                        } else if *op == Mul && left.dim.is_some_and(|d| d.matches(ONE)) {
+                            right.temperature
+                        } else {
+                            None
+                        },
                     }
                 }
                 Pow => {
@@ -567,6 +641,11 @@ fn measure(tree: &Expr, fields: &[Meta], grid: &Meta) -> Result<Measure> {
                         dim,
                         number,
                         fraction: left.fraction && right.number == Some(1.),
+                        temperature: if right.number == Some(1.) {
+                            left.temperature
+                        } else {
+                            None
+                        },
                     }
                 }
             }
@@ -599,13 +678,20 @@ fn measure(tree: &Expr, fields: &[Meta], grid: &Meta) -> Result<Measure> {
                     && (!integral
                         || accumulated
                         || !matches!(coord, Coord::Level | Coord::Pressure | Coord::Height)),
+                temperature: None,
             }
         }
     })
 }
 
-pub(crate) fn infer(tree: &Expr, fields: &[Meta], grid: &Meta) -> Result<String> {
+pub(crate) fn infer_with_difference(
+    tree: &Expr,
+    fields: &[Meta],
+    grid: &Meta,
+) -> Result<(String, bool)> {
     let result = measure(tree, fields, grid)?;
+    let difference = result.dim.is_some_and(|d| d.matches(TEMP))
+        && matches!(result.temperature, Some(Temperature::Difference));
     // 比熱や潜熱を使った単位質量あたりのエネルギーは熱力学の表記にする。
     let specific_energy = ENERGY.product(MASS, -1.);
     if let Some(dim) = result.dim
@@ -620,15 +706,20 @@ pub(crate) fn infer(tree: &Expr, fields: &[Meta], grid: &Meta) -> Result<String>
             }
         });
         if heat {
-            return Ok(if dim.matches(specific_energy) {
+            let unit = if dim.matches(specific_energy) {
                 "J kg⁻¹"
             } else {
                 "J kg⁻¹ s⁻¹"
             }
-            .into());
+            .into();
+            return Ok((unit, difference));
         }
     }
-    Ok(result.label())
+    Ok((result.label(), difference))
+}
+
+pub(crate) fn infer(tree: &Expr, fields: &[Meta], grid: &Meta) -> Result<String> {
+    Ok(infer_with_difference(tree, fields, grid)?.0)
 }
 
 #[cfg(test)]
@@ -684,6 +775,47 @@ mod tests {
             ..field("t", "degC")
         };
         assert_eq!(conversion(&anomaly).offset, 0.);
+    }
+
+    #[test]
+    fn temperature_differences_follow_linear_arithmetic() -> Result<()> {
+        use Binary::*;
+        let fields = [
+            field("t", "K"),
+            field("r", "degC"),
+            Meta {
+                standard_name: "air_temperature_anomaly".into(),
+                ..field("a", "degC")
+            },
+        ];
+        let grid = Meta::default();
+        let n = |x| Expr::Number(x);
+        let cases = [
+            (f(2), true),
+            (bin(Sub, f(0), f(1)), true),
+            (bin(Sub, f(0), c("STANDARD_SEA_LEVEL_TEMPERATURE")), true),
+            (bin(Add, f(0), c("CELSIUS_OFFSET")), false),
+            (bin(Mul, n(2.), f(2)), true),
+            (bin(Div, f(2), n(2.)), true),
+            (bin(Add, f(2), f(2)), true),
+            (bin(Sub, f(2), f(2)), true),
+            (Expr::Unary(Unary::Neg, Box::new(f(2))), true),
+            (bin(Add, f(0), f(2)), false),
+            (bin(Sub, f(0), f(2)), false),
+            (Expr::Unary(Unary::Neg, Box::new(f(0))), false),
+            (
+                Expr::Unary(Unary::Sqrt, Box::new(bin(Pow, f(2), n(2.)))),
+                false,
+            ),
+            (bin(Div, bin(Mul, f(2), f(0)), f(0)), false),
+        ];
+        for (tree, difference) in cases {
+            assert_eq!(
+                infer_with_difference(&tree, &fields, &grid)?,
+                ("K".into(), difference)
+            );
+        }
+        Ok(())
     }
 
     #[test]

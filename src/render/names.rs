@@ -68,6 +68,32 @@ impl Label {
         self.pair("Wind", a, b)
     }
 
+    pub(super) fn vectors(&mut self, v: &View, fields: &[Meta], a: usize, b: usize) {
+        if v.analysis
+            .plan()
+            .is_some_and(|p| p.derived(a) && p.derived(b))
+            && !v.wind_pair(&fields[a], &fields[b])
+        {
+            self.pair("Vector", &fields[a], &fields[b])
+        } else {
+            self.wind(&fields[a], &fields[b])
+        }
+    }
+
+    pub(super) fn projected(&mut self, m: &Meta) {
+        // 数式中の / はファイルのグループ区切りではない。
+        let name = if m.long_name.is_empty() {
+            &m.name
+        } else {
+            &m.long_name
+        };
+        if !name.contains(' ') && variable_symbol(name).is_some() {
+            self.variable(name);
+        } else {
+            self.text.push_str(name);
+        }
+    }
+
     fn pair(&mut self, name: &str, a: &Meta, b: &Meta) {
         self.text.push_str(name);
         self.text.push_str(" (");
@@ -79,7 +105,9 @@ impl Label {
 
     /// 派生量を元の変数名だけで表示すると、例えば渦度が東西風に見える。
     pub fn result(&mut self, v: &View, fields: &[Meta], id: usize) {
-        if v.analysis.derived() && id == v.var {
+        if v.analysis.plan().is_some_and(|p| p.derived(id)) {
+            self.projected(&fields[id]);
+        } else if v.analysis.plan().is_none() && v.analysis.derived() && id == v.var {
             self.derived(v, fields, compact);
         } else {
             self.variable(&fields[id].name);
@@ -90,6 +118,7 @@ impl Label {
         use Analysis::*;
         let m = &fields[v.var];
         let operation = match v.analysis {
+            Computed(_) => return self.projected(m),
             Formula(ref f) => {
                 if let Some(prefix) = m.name.strip_suffix(&f.title) {
                     self.text.push_str(prefix);

@@ -86,8 +86,17 @@ impl Control {
             if matches!(cmd, "overlay" | "wind") {
                 names.push("off".into());
             }
+            if cmd == "overlay" {
+                names.push("calc".into());
+            }
             if cmd != "wind" {
                 names.extend(self.original.fields.iter().map(|f| f.name.clone()));
+                names.extend(
+                    self.results
+                        .keys()
+                        .filter(|s| self.named_result(s))
+                        .cloned(),
+                );
                 for (key, name) in self.inventory() {
                     names.push(key.clone());
                     names.push(name.clone());
@@ -144,7 +153,9 @@ impl Control {
         out
     }
     pub fn has_overlay(&self) -> bool {
-        self.original.fields.len() > 1 || self.inventory().iter().any(|(key, _)| self.missing(key))
+        self.chosen
+            || self.original.fields.len() > 1
+            || self.inventory().iter().any(|(key, _)| self.missing(key))
     }
     pub fn initial_variables(&self) -> Panel {
         let Inventory::Dataset { name, .. } = &self.original.inventory else {
@@ -265,6 +276,13 @@ impl Control {
     pub fn layer_hint(&self, op: &Operation) -> Option<String> {
         use Operation::*;
         let (role, indices) = match op {
+            ContourFormula => return Some("overlay calc".into()),
+            ResultField(name, overlay) => {
+                return Some(format!(
+                    "{} {name}",
+                    if *overlay { "overlay" } else { "main" }
+                ));
+            }
             Choose(v) => (Role::Plot, v.layers()),
             Main(i) => (Role::Main, vec![*i]),
             Contour(i) => (Role::Contour, i.iter().copied().collect()),
@@ -274,7 +292,7 @@ impl Control {
         };
         let mut names = Vec::new();
         for i in indices {
-            let field = &self.original.fields[i].name;
+            let field = &self.original.fields.get(i)?.name;
             if self
                 .original
                 .fields
@@ -409,6 +427,20 @@ impl Control {
                 role: Role::Path,
                 names: vec![path.to_string()],
             }));
+        }
+        if matches!(name, "convergence" | "divergence" | "curl" | "wind") && self.chosen {
+            let parts = arg
+                .split(|c: char| c.is_whitespace() || c == ',')
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            if parts.len() == 2
+                && parts
+                    .iter()
+                    .any(|key| self.named_result(key) || key == "ans" && self.has_result())
+            {
+                return self.component_command(name, &parts);
+            }
         }
         let op = self.variable_op(name, arg)?;
         match op {
@@ -583,7 +615,7 @@ impl Control {
             match self.panels.last().map(|p| p.id) {
                 Some(Menu::Formula) => {
                     let previous = self.panels.pop().unwrap();
-                    let mut next = self.formula_menu();
+                    let mut next = self.formula_layer_menu(previous.formula_overlay());
                     next.restore_formula(previous, first);
                     self.panels.push(next);
                     return Ok(Effect::Idle);
@@ -610,7 +642,7 @@ impl Control {
             [one]
                 if self.draft.mode != Mode::Lines
                     && self.draft.overlay.is_none()
-                    && crate::catalog::compatible(&self.original.fields[self.draft.var], one) =>
+                    && crate::catalog::compatible(self.m(), one) =>
             {
                 self.draft.overlay = Some(first);
             }
@@ -684,11 +716,44 @@ impl App {
 impl Control {
     /// 履歴の時刻・気圧面の部分集合を保ったまま、後から追加した入力を選択可能にする。
     pub fn attach_available(&mut self) {
-        if self.info.fields.len() >= self.original.fields.len() {
+        let n = self.original.fields.len();
+        self.draft.rebase_results(n);
+        if let Some(v) = &mut self.map {
+            v.rebase_results(n)
+        }
+        if let Some(p) = self.view.analysis.plan()
+            && p.raw < n
+        {
+            // 新しい入力は元変数の最後に挿入する。現在の式と表示軸は再計算しない。
+            let old = p.raw;
+            let mut info = (*self.original).clone();
+            for id in self.view.coordinates().into_iter().filter(|&i| i < old) {
+                info.fields[id] = self.info.fields[id].clone();
+            }
+            info.fields.extend_from_slice(&self.info.fields[old..]);
+            info.sources.extend_from_slice(&self.info.sources[old..]);
+            self.view.rebase_results(n);
+            if let Some(frame) = self
+                .shown
+                .as_mut()
+                .filter(|f| f.view.analysis.plan().is_some_and(|g| g.raw == old))
+            {
+                let f = Arc::make_mut(frame);
+                f.view.rebase_results(n);
+                for layer in &mut f.layers {
+                    if layer.var >= old {
+                        layer.var += n - old;
+                    }
+                }
+            }
+            self.info = Arc::new(info);
+            return;
+        }
+        if self.info.fields.len() >= n {
             return;
         }
         if self.view.shared.is_empty()
-            && self.view.analysis.formula().is_none()
+            && !self.view.analysis.projected()
             && self.view.time_limits.is_none()
             && self.view.resample.is_none()
         {

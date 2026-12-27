@@ -84,6 +84,11 @@ impl Control {
 
     pub fn full_info(&self) -> Result<Arc<Description>> {
         let mut info = self.original.clone();
+        if self.view.analysis.plan().is_some() {
+            let mut v = self.view.clone();
+            v.time_limits = None;
+            return Ok(Arc::new(crate::preset::aligned(&self.original, &v)?));
+        }
         if let Some(f) = self.view.analysis.formula() {
             f.project(Arc::make_mut(&mut info), self.view.var)?;
         }
@@ -111,7 +116,14 @@ impl Control {
         raw.time_limits = None;
         raw.resample = None;
         raw.resample_input = None;
-        let mut info = crate::preset::aligned(&self.original, &raw)?;
+        let mut info = if self.has_unstaged_analysis() && v.resample.is_none() {
+            v = self.capture(&v)?.finish()?;
+            let info = self.result_fields(&mut v)?;
+            ensure!(!info.fields[v.var].times.is_empty(), "時刻軸がありません");
+            info
+        } else {
+            crate::preset::aligned(&self.original, &raw)?
+        };
         let m = &info.fields[v.var];
 
         // 先に絞った期間からはみ出した標本を、端の区間に混ぜない。

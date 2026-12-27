@@ -6,6 +6,8 @@ use crate::{
 };
 use std::path::Path;
 
+const ALL: usize = usize::MAX;
+
 pub(super) struct Files {
     english: bool,
     list: Option<Directory>,
@@ -19,6 +21,9 @@ fn split(text: &str) -> (&str, &str) {
 impl Files {
     fn filter(&mut self, name: &str) {
         self.visible.clear();
+        if name.is_empty() {
+            self.visible.push(ALL);
+        }
         if let Some(list) = &self.list {
             for (i, (entry, _)) in list.entries.iter().enumerate() {
                 if entry.starts_with(name)
@@ -28,7 +33,11 @@ impl Files {
                 }
             }
             // foo と foo.nc の両方があれば、入力が一致する foo を先に選ぶ。
-            if let Some(i) = self.visible.iter().position(|&i| list.entries[i].0 == name) {
+            if let Some(i) = self
+                .visible
+                .iter()
+                .position(|&i| i != ALL && list.entries[i].0 == name)
+            {
                 self.visible[..=i].rotate_right(1);
             }
         }
@@ -60,15 +69,32 @@ impl Files {
                 "↑ ↓ Select    Tab Complete    Enter Open",
             )
         };
-        let Some(list) = &self.list else { return };
-        let group = if list.host.is_empty() {
-            list.path.clone()
-        } else {
-            format!("{}  ·  {}", list.host, list.path)
-        };
+        let group = self.list.as_ref().map_or_else(
+            || split(&input.text).0.to_owned(),
+            |list| {
+                if list.host.is_empty() {
+                    list.path.clone()
+                } else {
+                    format!("{}  ·  {}", list.host, list.path)
+                }
+            },
+        );
         let start = self.start(p.selected);
         p.selected -= start;
         for &i in self.visible.iter().skip(start).take(33) {
+            if i == ALL {
+                p.menu.push(tr(
+                    self.english,
+                    "このディレクトリのデータをすべて開く",
+                    "Open all data in this directory",
+                ));
+                p.rows.push(RowHint {
+                    group: group.clone(),
+                    ..Default::default()
+                });
+                continue;
+            }
+            let Some(list) = &self.list else { continue };
             let (name, dir) = &list.entries[i];
             p.menu.push(if *dir {
                 format!("{name}/")
@@ -94,7 +120,7 @@ impl Panel {
         panel.files = Some(Box::new(Files {
             english,
             list: None,
-            visible: vec![],
+            visible: vec![ALL],
         }));
         panel
     }
@@ -139,6 +165,25 @@ impl Panel {
                 return None;
             }
             Enter | Tab => {
+                if files.visible.get(self.selected) == Some(&ALL) {
+                    if key == Tab {
+                        if files.visible.len() > 1 {
+                            self.selected = 1;
+                        }
+                        return None;
+                    }
+                    let path = files.list.as_ref().map_or_else(
+                        || {
+                            if dir.is_empty() {
+                                ".".into()
+                            } else {
+                                dir.to_owned()
+                            }
+                        },
+                        |list| list.path.clone(),
+                    );
+                    return Some(Want::op(Role::Path, vec![path]));
+                }
                 let row = files.list.as_ref().and_then(|list| {
                     let (entry, is_dir) = list.entries.get(*files.visible.get(self.selected)?)?;
                     Some((list, entry, *is_dir))

@@ -204,7 +204,20 @@ impl Control {
         }
         add(&cmd, "断面図", "Sections", "axes");
         add(&cmd, "解析", "Analysis", "analysis");
-        add(&cmd, "数式", "Formula", "calc");
+        add(
+            &cmd,
+            "数式（ans は現在の結果）",
+            "Formula (ans = current result)",
+            "calc",
+        );
+        if !v.series && v.mode != crate::view::Mode::Lines {
+            add(
+                &cmd,
+                "数式で等値線を重ねる",
+                "Contour from a formula",
+                "overlay calc",
+            );
+        }
         add(&cmd, "移流", "Advection", "advection");
         if self.has_analysis_axis(Menu::Mean) {
             add(&cmd, "平均", "Mean", "mean");
@@ -289,6 +302,20 @@ impl Control {
             "First row in the variable list",
             ":1",
         );
+        add(
+            &ex,
+            "現在の計算結果を式に使う",
+            "Use the current result",
+            "calc 2*ans",
+        );
+        if fill {
+            add(
+                &ex,
+                "数式の結果を等値線に",
+                "Plot a formula as contours",
+                "overlay calc dx(ans)",
+            );
+        }
         if time {
             add(&ex, "最初の時刻", "Earliest time", "time earliest");
             add(&ex, "最後の時刻", "Latest time", "time latest");
@@ -348,6 +375,12 @@ impl Control {
         }
         if matches!(self.original.inventory, crate::catalog::Inventory::Files) {
             add(&ex, "ファイルを追加", "Add a file", "add data.nc");
+            add(
+                &ex,
+                "直下のデータをすべて追加",
+                "Add all data in a directory",
+                "add era5/q/",
+            );
         }
         if !v.series {
             add(

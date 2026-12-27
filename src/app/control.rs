@@ -49,6 +49,7 @@ pub(super) enum Menu {
     MainMode,
     ContourVar,
     WindVar,
+    Components(&'static str),
     Common,
     Warnings,
     Region,
@@ -106,6 +107,8 @@ pub(super) enum Operation {
     Main(usize),
     Mode(Mode),
     Contour(Option<usize>),
+    ContourFormula,
+    ResultField(String, bool),
     Wind(Option<[usize; 2]>),
     Accept(bool),
     Move(Axis, isize),
@@ -192,6 +195,8 @@ pub(super) struct Colors {
 pub(super) struct Control {
     pub info: Arc<Description>,
     pub original: Arc<Description>,
+    pub(super) results: std::collections::BTreeMap<String, super::results::Named>,
+    pub(super) draft_label: Option<(String, bool)>,
     pub draft: View,
     pub config: Config,
     pub shown: Option<Arc<Frame>>,
@@ -236,6 +241,8 @@ impl Control {
         let remote_save = info.remote && config.save_remote.unwrap_or(false);
         let mut c = Self {
             original: info.clone(),
+            results: Default::default(),
+            draft_label: None,
             info,
             draft: View::default(),
             remote_save,
@@ -478,6 +485,16 @@ impl Control {
         }
         match op {
             Main(i) => {
+                if self.draft.analysis.plan().is_none()
+                    && self.draft.analysis != crate::analysis::Analysis::None
+                {
+                    crate::analysis::apply(
+                        &mut self.draft,
+                        &self.info.fields,
+                        "analysis off",
+                        self.config.index_base,
+                    )?;
+                }
                 self.draft.var = i;
                 if self.draft.overlay == Some(i) {
                     self.draft.overlay = None
@@ -502,7 +519,8 @@ impl Control {
                         "等値線を重ねるには主変数を塗り分けにしてください"
                     );
                     ensure!(
-                        id != self.draft.var,
+                        id != self.draft.var
+                            || self.has_result() && self.draft.analysis.plan().is_none(),
                         "塗り分けとは別の変数を等値線に選んでください"
                     );
                 }
@@ -545,6 +563,17 @@ impl Control {
         if self.chosen && *v == self.view {
             self.panels.clear();
             return Ok(Effect::Idle);
+        }
+        if !from_vars
+            && self.chosen
+            && (v.analysis.plan().is_some()
+                || v.var == self.view.var && self.has_result() && v.analysis == self.view.analysis)
+        {
+            if confirmed {
+                return self.accept_result(true);
+            }
+            let build = self.capture(v)?;
+            return self.commit_build(build, true);
         }
         let ids = v.layers();
         let mut info = self.original.clone();
@@ -1081,6 +1110,7 @@ impl Control {
     }
     pub fn open(&mut self, id: Menu) {
         if id == Menu::Build {
+            self.draft_label = None;
             self.draft = if self.chosen {
                 self.view.clone()
             } else {
@@ -1098,8 +1128,25 @@ impl Control {
     pub fn perform(&mut self, op: Operation) -> Result<Effect> {
         use Operation::*;
         let mut v = self.view.clone();
+        if v.op == Op::Raw && self.has_unstaged_analysis() && matches!(op, Clim(_) | Smooth) {
+            let mut build = self.capture(&v)?;
+            let next = if let Clim(kind) = op {
+                kind
+            } else {
+                build.view.smooth = true;
+                Op::Climate
+            };
+            self.switch_quantity(&mut build.view, next);
+            return self.commit_build(build, true);
+        }
         match op {
             Advect(choice) => return self.apply_advection(choice, true),
+            ContourFormula => {
+                let p = self.formula_layer_menu(true);
+                self.panels.push(p);
+                return Ok(Effect::Idle);
+            }
+            ResultField(name, overlay) => return self.use_result(&name, overlay),
             Open(Menu::Advection) => return self.open_advection(),
             Open(id) => {
                 self.open(id);
@@ -1120,6 +1167,13 @@ impl Control {
             }
             ConfirmRead => return Ok(Effect::Idle),
             Back => {
+                if self
+                    .panels
+                    .last()
+                    .is_some_and(|p| matches!(p.id, Menu::Common | Menu::Build))
+                {
+                    self.draft_label = None;
+                }
                 if self.panels.last().is_some_and(|p| p.required) {
                     return Ok(Effect::Quit);
                 }
@@ -1370,7 +1424,13 @@ impl Control {
         let base = self.config.index_base;
         let mut v = self.view.clone();
         match id {
-            Menu::Formula => return self.formula_command(&values[0]),
+            Menu::Formula => {
+                return self.formula_for(
+                    &values[0],
+                    self.panels.last().is_some_and(Panel::formula_overlay),
+                );
+            }
+            Menu::Components(verb) => return self.component_command(verb, values),
             Menu::AddFile => return self.source_command("add", &values[0]),
             Menu::Fixed(axes) => return self.section(axes, values),
             Menu::MeanRange(axis) | Menu::IntegralRange(axis) => {

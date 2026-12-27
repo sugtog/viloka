@@ -37,7 +37,7 @@ impl Paint<'_> {
         rgb(self.cr, t.dock);
         self.rounded([x, y, w, h], 9.);
         self.cr.fill()?;
-        let label = if p.footer.as_deref() == Some("Run") {
+        let label = if matches!(p.footer.as_deref(), Some("Run" | "Overlay")) {
             "Expression"
         } else {
             "式"

@@ -25,10 +25,21 @@ impl Navigation {
         }
     }
     fn apply(&self, c: &mut Control) -> Result<()> {
+        if self
+            .view
+            .analysis
+            .plan()
+            .is_some_and(|p| p.raw < c.original.fields.len())
+        {
+            let mut remapped = self.clone();
+            remapped.view.rebase_results(c.original.fields.len());
+            remapped.info = std::sync::Weak::new();
+            return remapped.apply(c);
+        }
         c.info = if let Some(info) = self.info.upgrade() {
             info
         } else if self.view.shared.is_empty()
-            && self.view.analysis.formula().is_none()
+            && !self.view.analysis.projected()
             && self.view.time_limits.is_none()
             && self.view.resample.is_none()
         {
@@ -41,11 +52,11 @@ impl Navigation {
     }
     pub fn restore_view(&self, c: &mut Control) {
         c.view = self.view.clone();
+        c.map = self.map.clone();
         c.attach_available();
         c.playback = self.playback.clone();
         c.auto_fps = self.auto_fps;
         c.colors = self.colors.clone();
-        c.map = self.map.clone();
         c.picking = None;
         c.anchor = self.anchor;
         c.inspect = None;

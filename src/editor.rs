@@ -13,7 +13,12 @@ pub(crate) fn command_parts(line: &str) -> impl Iterator<Item = &str> {
     std::iter::from_fn(move || {
         let part = rest.take()?;
         if !part.trim_start().starts_with('!') {
-            let formula = part.split_whitespace().next() == Some("calc");
+            let mut words = part.split_whitespace();
+            let formula = match words.next() {
+                Some("calc") => true,
+                Some("overlay") => words.next() == Some("calc"),
+                _ => false,
+            };
             let mut quote = None;
             let mut chars = part.char_indices();
             while let Some((i, ch)) = chars.next() {

@@ -11,13 +11,15 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 mod align;
+mod directory;
+pub(crate) use directory::Snapshot as DirectorySnapshot;
 pub(crate) mod headers;
 mod merge;
 mod registry;
 mod regrid;
 pub(crate) mod wind_files;
 pub use align::{align, align_catalog};
-pub(crate) use align::{display_fields, same_grid};
+pub(crate) use align::{align_results, display_fields, display_results, same_grid};
 pub use registry::{open_reference, registered, registered_vars};
 
 #[cfg(test)]
@@ -174,6 +176,7 @@ pub(crate) fn open_checked(
     let catalog = load_checked(
         job,
         cache.as_deref(),
+        &input.directories,
         |path, from_header| {
             let fields = from_header.unwrap_or_else(|| crate::open_checked(path, check))?;
             if let Inventory::Dataset { vars, .. } = &mut inventory
@@ -266,6 +269,8 @@ fn expand_braces(pattern: &str) -> Result<Vec<String>> {
 struct File {
     path: PathBuf,
     names: Vec<String>,
+    group: usize,
+    novel: bool,
 }
 
 fn glob_options() -> MatchOptions {
@@ -284,10 +289,13 @@ fn glob(pattern: &str) -> Result<Paths> {
 fn files(
     job: &Job,
     warnings: &mut Vec<String>,
+    directories: &DirectorySnapshot,
     check: &dyn Fn() -> Result<()>,
-) -> Result<Vec<File>> {
+) -> Result<(Vec<File>, usize)> {
     let mut files = Vec::<File>::new();
     let mut seen = HashMap::new();
+    let mut group = 0;
+    let mut after_directory = false;
     // 同じ配置の複数変数を指定しても、ディレクトリを1度だけ走査する。
     let mut by_pattern = HashMap::new();
     for (pattern, variable) in &job.patterns {
@@ -300,6 +308,30 @@ fn files(
         let Some(names) = by_pattern.remove(pattern) else {
             continue;
         };
+        if names.is_empty()
+            && let Some(entries) = directories.entries(Path::new(pattern), check)?
+        {
+            if entries.iter().any(|(_, id)| !seen.contains_key(id)) {
+                group += 1;
+                after_directory = true;
+                for (path, id) in entries.iter() {
+                    let novel = !seen.contains_key(id);
+                    seen.entry(*id).or_insert(files.len());
+                    files.push(File {
+                        path: path.clone(),
+                        names: vec![],
+                        group,
+                        novel,
+                    });
+                }
+            }
+            continue;
+        }
+        // ディレクトリの後のファイルは、その前の系列へ戻して結合しない。
+        if after_directory {
+            group += 1;
+            after_directory = false;
+        }
         // シェルが展開済みの実在ファイル名に [] などが含まれていても再展開しない。
         let entries = if !pattern.contains(['{', '}']) || Path::new(pattern).is_file() {
             vec![pattern.clone()]
@@ -317,6 +349,8 @@ fn files(
                             files.push(File {
                                 path: p,
                                 names: vec![],
+                                group,
+                                novel: true,
                             });
                             files.len() - 1
                         });
@@ -346,7 +380,7 @@ fn files(
             }
         }
     }
-    Ok(files)
+    Ok((files, group + 1))
 }
 
 fn check_dates(path: &Path, m: &Meta, warnings: &mut Vec<String>) {
@@ -388,7 +422,13 @@ fn check_dates(path: &Path, m: &Meta, warnings: &mut Vec<String>) {
 }
 
 fn load(job: Job, mut read: impl FnMut(&Path) -> Result<Vec<Source>>) -> Result<Catalog> {
-    load_checked(job, None, |p, _| read(p), &|| Ok(()))
+    load_checked(
+        job,
+        None,
+        &DirectorySnapshot::default(),
+        |p, _| read(p),
+        &|| Ok(()),
+    )
 }
 
 type CachedFields = Option<Result<Vec<Source>>>;
@@ -413,18 +453,20 @@ fn cached(input: &[File], cache: Option<&Path>) -> Vec<CachedFields> {
 fn load_checked(
     mut job: Job,
     cache: Option<&Path>,
+    directories: &DirectorySnapshot,
     mut read: impl FnMut(&Path, CachedFields) -> Result<Vec<Source>>,
     check: &dyn Fn() -> Result<()>,
 ) -> Result<Catalog> {
     let mut warnings = Vec::new();
-    let mut groups = merge::Groups::default();
     let mut pending: BTreeMap<_, _> = job
         .patterns
         .iter()
         .filter_map(|(pattern, name)| name.as_ref().map(|n| (n.as_str(), pattern)))
         .collect();
     let mut candidates = std::collections::BTreeSet::new();
-    let files = files(&job, &mut warnings, check)?;
+    let (files, group_count) = files(&job, &mut warnings, directories, check)?;
+    let mut groups: Vec<_> = (0..group_count).map(|_| merge::Groups::default()).collect();
+    let mut readable = vec![false; groups.len()];
     let mut preloaded = job.preloaded.take();
     const BATCH: usize = 32;
     let mut batch = Vec::new().into_iter();
@@ -460,6 +502,7 @@ fn load_checked(
         if let Some(field) = input.iter().find(|s| !s.meta.times.is_empty()) {
             check_dates(&f.path, &field.meta, &mut warnings);
         }
+        readable[f.group] |= f.novel;
         for mut field in input {
             if f.names.is_empty() || f.names.contains(&field.meta.name) {
                 pending.remove(field.meta.name.as_str());
@@ -475,7 +518,7 @@ fn load_checked(
                         field.meta.standard_name = name.clone();
                     }
                 }
-                groups.add(field, &mut warnings);
+                groups[f.group].add(field, &mut warnings);
             } else if !pending.is_empty() {
                 candidates.insert(field.meta.name);
             }
@@ -487,7 +530,14 @@ fn load_checked(
             "{pattern}: 変数 {name} がありません。ほかの候補 {available}"
         ));
     }
-    let mut fields = groups.finish();
+    let mut fields: Vec<Source> = Vec::new();
+    for (group, items) in groups.into_iter().enumerate() {
+        if !readable[group] {
+            continue;
+        }
+        // ディレクトリ全体は既存の一部と重なっても独立した系列として保持する。
+        fields.extend(items.finish());
+    }
     if job.patterns.first().is_some_and(|(_, name)| name.is_some()) {
         // 一つのファイル内の並びと独立に、最初に選んだ変数の番号を保つ。
         let mut order = HashMap::new();

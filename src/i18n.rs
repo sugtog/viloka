@@ -153,6 +153,25 @@ fn translate(text: &str, ja: &str, en: &str) -> Option<String> {
 
 #[rustfmt::skip]
 const MESSAGES: &[(&str, &str)] = &[
+    ("2 成分の格子・時刻・層・単位をそろえてください","Use two components with matching grids, times, levels and units"),
+    ("計算した水平ベクトルは地図でのみ重ねられます","Calculated horizontal vectors require a map"),
+    ("計算結果の参照元を確認してください", "Check the source fields for this calculation"),
+    ("計算の段数が多すぎます。途中の結果を保存して開き直してください", "Too many operations. Save an intermediate result and reopen it to continue."),
+    ("入力ファイルを確認してください。{}", "Check the input file: {}"),
+    ("入力ファイルが置き換わりました。{}", "The input file was replaced: {}"),
+    ("処理期間の開始時刻がありません", "The start of the input period is unavailable"),
+    ("処理期間の終了時刻がありません", "The end of the input period is unavailable"),
+    ("処理期間を確認してください", "Check the input period"),
+    ("気候値参照系列に対象時刻がありません", "The reference series does not cover the requested times"),
+    ("気候値の面がありません", "No climatology field is available"),
+    ("メタデータ専用です", "This source contains only metadata"),
+    ("風の格子が一致しません", "The wind grids do not match"),
+    ("風の成分の単位が一致しません", "The wind components have different units"),
+    ("解析の入力数が不正です", "The number of fields does not match the operation"),
+    ("{} の座標が不正です", "Invalid coordinates on {}"),
+    ("{} は静的な場です。気候値または偏差を計算するには元の時刻別データが必要です。", "{} has no time axis. Use the original time-dependent field to compute a climatology or anomaly."),
+    ("計算と表示レイヤーの対応が不正です", "The calculation does not match the displayed layers"),
+    ("{} はすでに集計した軸です", "{} has already been reduced"),
     ("別の Viloka が導入されています。設定を残すには --keep-data を指定してください。{}", "Another Viloka installation was found. Use --keep-data to keep settings. {}"),
     ("削除対象が変わりました。{}", "The item to remove changed. {}"),
     ("本人が所有する通常のファイルを確認してください。{}", "Check that you own this regular file and that it has no other hard links. {}"),
@@ -406,7 +425,6 @@ const MESSAGES: &[(&str, &str)] = &[
     // 解析
     ("解析方法を指定してください", "Select a calculation"),
     ("解析方法を確認してください", "Check the selected calculation"),
-    ("解析結果の表示中は重ね描きできません。先に解析を解除してください", "Clear the calculation before adding layers."),
     ("軸は lon、lat、lev、time から選んでください", "Choose lon, lat, lev or time"),
     ("軸と範囲を指定してください", "Specify an axis and a range"),
     ("平均範囲の両端を指定してください", "Enter both ends of the averaging range"),
@@ -584,8 +602,6 @@ const MESSAGES: &[(&str, &str)] = &[
     ("微分する式に対象の軸がありません","The expression does not vary along the differentiation axis"),
     ("積分する式に対象の軸がありません","The expression does not contain the integration axis"),
     ("設定した期間に共通する時刻がありません","No times in common in the configured period"),
-    ("先に analysis off で数式を解除するか、calc の式内で計算してください","Clear the current calculation with analysis off or include the operation in calc"),
-    ("数式の表示中は重ね描きできません","Overlays are unavailable while showing an expression"),
     ("= は左辺名の後に一度だけ指定してください", "Use = once, after the result name"),
     ("= の左に結果名を指定してください", "Enter a result name before ="),
     ("where の後は a=2, b=.5 のように指定してください", "Use where a=2, b=.5 to specify coefficients"),
@@ -688,7 +704,6 @@ const MESSAGES: &[(&str, &str)] = &[
     ("地上と上空の風や変数を組み合わせることはできません", "Cannot combine surface and upper-air winds or variables"),
     ("鉛直移流には2層以上の気圧軸または高度軸が必要です", "Vertical advection requires a pressure or height axis with at least two levels"),
     ("気圧軸には気圧速度 ω（Pa/s）、高度軸には鉛直速度 w（m/s）が必要です", "A pressure axis requires pressure velocity ω (Pa/s); a height axis requires vertical velocity w (m/s)"),
-    ("先に analysis off で数式を解除してください", "Clear the expression first with analysis off"),
     ("同名の風が複数あります。@番号で選んでください", "Multiple winds have the same name. Select one by @ index."),
     ("風の成分を読み込めませんでした", "Could not load the wind components"),
     ("東西風と南北風の高度が一致しません", "The zonal and meridional winds are at different heights"),
@@ -818,8 +833,8 @@ mod tests {
             "Check the wind component: ω"
         );
         assert_eq!(
-            translated("先に analysis off で数式を解除してください"),
-            "Clear the expression first with analysis off"
+            translated("計算結果の参照元を確認してください"),
+            "Check the source fields for this calculation"
         );
         assert_eq!(
             translated("加減算する量の単位が一致しません（K と Pa）"),

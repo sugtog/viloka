@@ -13,28 +13,41 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 
+// 各入力を最後に使ってから1回だけキャッシュを無効化する。同じ中間結果を
+// 多数の式で共有しても、再集計時に参照経路の数だけ同じ処理を繰り返さない。
+struct Cached {
+    store: Store,
+    dirty: bool,
+}
+
 #[derive(Clone)]
-struct Shared(Arc<Mutex<Store>>);
+struct Shared(Arc<Mutex<Cached>>);
+impl Shared {
+    fn new(store: Store) -> Self {
+        Self(Arc::new(Mutex::new(Cached { store, dirty: true })))
+    }
+    fn access<T>(&self, op: impl FnOnce(&mut Store) -> Result<T>) -> Result<T> {
+        let mut cached = self
+            .0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("変数の読み取りを再開できません"))?;
+        cached.dirty = true;
+        op(&mut cached.store)
+    }
+}
 impl Reader for Shared {
     fn read(&mut self, t: usize, z: usize) -> Result<Plane> {
-        self.0
-            .lock()
-            .map_err(|_| anyhow::anyhow!("変数の読み取りを再開できません"))?
-            .read_for_display(t, z)
+        self.access(|store| store.read_for_display(t, z))
     }
-
     fn clear_cache(&mut self) {
-        if let Ok(mut store) = self.0.lock() {
-            store.clear_stats();
+        if let Ok(mut cache) = self.0.lock()
+            && std::mem::take(&mut cache.dirty)
+        {
+            cache.store.clear_stats()
         }
     }
-
     fn read_rows(&mut self, t: usize, z: usize, rows: Range<usize>) -> Result<Option<Plane>> {
-        self.0
-            .lock()
-            .map_err(|_| anyhow::anyhow!("変数の読み取りを再開できません"))?
-            .rows(t, z, rows)
-            .map(Some)
+        self.access(|store| store.rows(t, z, rows)).map(Some)
     }
 }
 #[derive(Clone)]
@@ -54,7 +67,7 @@ impl Operands {
         } else if let Some(s) = self.0.iter().find(|s| s.id == id)
             && let Ok(mut raw) = s.reader.0.lock()
         {
-            visit(&mut raw)
+            visit(&mut raw.store)
         }
     }
 
@@ -76,6 +89,31 @@ impl Operands {
                 })
             });
         }
+    }
+    fn intermediate(&self, id: usize, plain: &mut Store, visit: impl FnOnce(&mut Store)) {
+        // 末端にあった場が次の操作では中間入力になる（逆方向も同じ）。
+        if let Some(handle) = self.0.iter().find(|s| s.id == id) {
+            if let Ok(mut local) = handle.reader.0.lock() {
+                visit(&mut local.store)
+            }
+        } else {
+            visit(plain)
+        }
+    }
+    pub(crate) fn transfer_step(
+        &self,
+        previous: &Self,
+        dst: (usize, &mut Store),
+        src: (usize, &mut Store),
+    ) {
+        previous.intermediate(src.0, src.1, |old| {
+            self.intermediate(dst.0, dst.1, |new| {
+                if old.meta == new.meta && old.paths == new.paths {
+                    new.take_planes(old);
+                    new.set_budget(self.budget());
+                }
+            });
+        });
     }
     fn budget(&self) -> usize {
         (96 * 1024 * 1024).min(crate::runtime::time_cache_limit()) / self.0.len().max(1)
@@ -202,7 +240,7 @@ impl Formula {
                         paths: source.paths.clone(),
                         reader: source.reader,
                     };
-                    let reader = Shared(Arc::new(Mutex::new(Store::new(original, None))));
+                    let reader = Shared::new(Store::new(original, None));
                     inputs.push(Input {
                         id,
                         start: if archive { 0 } else { c.periods[id].start },
@@ -216,7 +254,7 @@ impl Formula {
         let inputs = Operands(inputs);
         let budget = inputs.budget();
         for input in &inputs.0 {
-            input.reader.0.lock().unwrap().set_budget(budget);
+            input.reader.0.lock().unwrap().store.set_budget(budget);
         }
         c.periods[slot] = 0..meta.nt();
         c.fields[slot] = Source {
@@ -230,6 +268,211 @@ impl Formula {
             }),
         };
         Ok(inputs)
+    }
+}
+
+// 1つの元変数を主変数・等値線・複数の中間結果から参照できるようにする。
+// 時刻を間引く前の格子を共有し、表示用の座標合わせは最後にだけ行う。
+struct Offset {
+    start: usize,
+    reader: Shared,
+}
+impl Reader for Offset {
+    fn read(&mut self, t: usize, z: usize) -> Result<Plane> {
+        self.reader.read(t + self.start, z)
+    }
+    fn read_rows(&mut self, t: usize, z: usize, rows: Range<usize>) -> Result<Option<Plane>> {
+        self.reader.read_rows(t + self.start, z, rows)
+    }
+    fn clear_cache(&mut self) {
+        self.reader.clear_cache()
+    }
+}
+
+struct Bank {
+    fields: Vec<crate::model::Meta>,
+    handles: Vec<Option<Input>>,
+    budget: usize,
+}
+
+impl Bank {
+    fn new(c: &mut Catalog, ids: &std::collections::BTreeSet<usize>, archive: bool) -> Self {
+        let mut bank = Self {
+            fields: Vec::new(),
+            handles: Vec::new(),
+            budget: (128 * 1024 * 1024).min(crate::runtime::time_cache_limit()) / ids.len().max(1),
+        };
+        for (i, mut src) in std::mem::take(&mut c.fields).into_iter().enumerate() {
+            let range = if archive {
+                0..src.meta.nt()
+            } else {
+                c.periods[i].clone()
+            };
+            if ids.contains(&i) {
+                let mut m = opened(&src.meta, range.clone());
+                m.area.clone_from(&src.meta.area);
+                bank.fields.push(m);
+                src = bank.share(i, src, range.start);
+            } else {
+                bank.fields.push(Default::default());
+                bank.handles.push(None);
+            }
+            c.fields.push(src);
+        }
+        bank
+    }
+    fn share(&mut self, id: usize, src: Source, start: usize) -> Source {
+        let raw = Source {
+            meta: src.meta.clone(),
+            paths: src.paths.clone(),
+            reader: src.reader,
+        };
+        let mut store = Store::new(raw, None);
+        store.set_budget(self.budget);
+        let reader = Shared::new(store);
+        self.handles.push(Some(Input {
+            id,
+            start,
+            reader: reader.clone(),
+        }));
+        Source {
+            reader: Box::new(reader),
+            ..src
+        }
+    }
+    fn input(&self, id: usize) -> Result<Input> {
+        self.handles
+            .get(id)
+            .and_then(|x| x.clone())
+            .context("計算結果の参照元を確認してください")
+    }
+    fn source(
+        &self,
+        c: &Catalog,
+        id: usize,
+        window: Option<[crate::time::Stamp; 2]>,
+    ) -> Result<Source> {
+        let Input { reader, start, .. } = self.input(id)?;
+        let (meta, range) = super::plan::scoped(&self.fields[id], window)?;
+        Ok(Source {
+            meta,
+            paths: c.fields[id].paths.clone(),
+            reader: Box::new(Offset {
+                start: start + range.start,
+                reader,
+            }),
+        })
+    }
+    fn push(&mut self, c: &mut Catalog, src: Source, keep: bool) {
+        let slot = c.fields.len();
+        c.periods.push(0..src.meta.nt());
+        if keep {
+            self.fields.push(src.meta.clone());
+            c.fields.push(self.share(slot, src, 0));
+        } else {
+            self.fields.push(Default::default());
+            self.handles.push(None);
+            c.fields.push(src);
+        }
+    }
+    fn build(
+        &self,
+        c: &Catalog,
+        step: &super::plan::Step,
+        generation: Option<Arc<AtomicU64>>,
+        reference: Option<Source>,
+    ) -> Result<Source> {
+        use super::plan::Step;
+        match step {
+            Step::Formula(f) => {
+                let (common, program, meta) = f.plan(&self.fields)?;
+                let inputs = Operands(
+                    f.ids
+                        .iter()
+                        .map(|&i| self.input(i))
+                        .collect::<Result<_>>()?,
+                );
+                let mut seen = std::collections::HashSet::new();
+                let paths = f
+                    .ids
+                    .iter()
+                    .flat_map(|&i| &c.fields[i].paths)
+                    .filter(|p| seen.insert(*p))
+                    .cloned()
+                    .collect();
+                let reader = Box::new(Computed {
+                    common,
+                    program,
+                    inputs,
+                    generation,
+                });
+                Ok(Source {
+                    meta,
+                    paths,
+                    reader,
+                })
+            }
+            Step::Analysis { op, inputs, window } => {
+                let fields = inputs
+                    .iter()
+                    .map(|&id| self.source(c, id, *window))
+                    .collect::<Result<Vec<_>>>()?;
+                op.source(fields, generation)
+            }
+            Step::Process(id, op) => {
+                op.source_with_reference(self.source(c, *id, None)?, reference, generation)
+            }
+        }
+    }
+}
+
+impl super::Plan {
+    pub(crate) fn attach(
+        &self,
+        c: &mut Catalog,
+        generation: Option<Arc<AtomicU64>>,
+        archive: bool,
+        reference: Option<Catalog>,
+    ) -> Result<Operands> {
+        self.validate(c.fields.len())?;
+        let used = self
+            .steps
+            .iter()
+            .flat_map(|s| s.inputs().iter().copied())
+            .collect::<std::collections::BTreeSet<_>>();
+        let mut bank = Bank::new(c, &used, archive);
+        // 登録された気候値の参照ファイルがあれば、参照する段階の直前まで同じ式を適用。
+        let mut reference = reference
+            .map(|mut cat| {
+                self.validate(cat.fields.len())?;
+                let readers = Bank::new(&mut cat, &used, true);
+                Ok::<_, anyhow::Error>((cat, readers))
+            })
+            .transpose()?;
+        let last = self
+            .steps
+            .iter()
+            .rposition(|s| matches!(s,super::plan::Step::Process(_,p) if p.needs_reference()));
+        for (i, step) in self.steps.iter().enumerate() {
+            let keep = used.contains(&(self.raw + i));
+            let reference_input = if let (Some((cat, readers)), super::plan::Step::Process(id, p)) =
+                (&reference, step)
+                && p.needs_reference()
+            {
+                Some(readers.source(cat, *id, None)?)
+            } else {
+                None
+            };
+            let src = bank.build(c, step, generation.clone(), reference_input)?;
+            bank.push(c, src, keep);
+            if let Some((cat, readers)) = &mut reference
+                && last.is_some_and(|n| i < n)
+            {
+                let src = readers.build(cat, step, generation.clone(), None)?;
+                readers.push(cat, src, keep);
+            }
+        }
+        Ok(Operands(bank.handles.into_iter().flatten().collect()))
     }
 }
 
@@ -305,7 +548,7 @@ mod tests {
             inputs: Operands(vec![Input {
                 id: 0,
                 start: 0,
-                reader: Shared(Arc::new(Mutex::new(raw))),
+                reader: Shared::new(raw),
             }]),
             generation: None,
         };

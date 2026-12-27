@@ -107,6 +107,7 @@ impl Control {
             Menu::Group(group) => self.group(group),
             Menu::Formula => unreachable!(),
             Menu::Advection => self.advection_menu(),
+            Menu::Components(verb) => self.component_form(verb),
             Menu::Vectors => self.vectors_menu(),
             Menu::Contours => self.contours_menu(),
             Menu::Grid => self.grid_menu(),
@@ -204,6 +205,14 @@ impl Control {
                         "contourf"
                     };
                     page.add(&loaded, label, kind, Choose(Box::new(v)))
+                }
+                for key in self.results.keys().filter(|n| self.named_result(n)) {
+                    page.add(
+                        &s("計算結果", "Results"),
+                        key.clone(),
+                        "",
+                        ResultField(key.clone(), false),
+                    );
                 }
                 self.more_variables(&mut page, sources::Role::Plot);
                 if !self.chosen {

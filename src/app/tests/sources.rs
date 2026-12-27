@@ -649,10 +649,21 @@ fn add_file_browses_the_data_host_and_preserves_typed_patterns() -> Result<()> {
         &[("daily", true), (".hidden", false), ("wind.nc", false)],
     )?;
     let p = s.app.c.prompt(1);
-    assert_eq!(p.menu, ["../", "daily/", "wind.nc"]);
-    assert!(p.rows[1].branch && p.rows[1].group.contains("data-host"));
-    s.click_row(1)?;
-    assert!(s.app.c.prompt(1).menu.is_empty());
+    assert_eq!(
+        p.menu,
+        [
+            "このディレクトリのデータをすべて開く",
+            "../",
+            "daily/",
+            "wind.nc"
+        ]
+    );
+    assert!(p.rows[2].branch && p.rows[2].group.contains("data-host"));
+    s.click_row(2)?;
+    assert_eq!(
+        s.app.c.prompt(1).menu,
+        ["このディレクトリのデータをすべて開く"]
+    );
     list(
         &mut s,
         "daily/",
@@ -676,11 +687,86 @@ fn add_file_browses_the_data_host_and_preserves_typed_patterns() -> Result<()> {
         path: "/data/test".into(),
         entries: vec![],
     });
-    panel.click(0);
+    panel.click(1);
     assert_eq!(panel.directory().as_deref(), Some("/data/"));
     panel.key(Paste("*.nc".into()));
     assert_eq!(panel.key(Enter), Some(Operation::Apply(Menu::AddFile)));
     assert_eq!(panel.values(), ["/data/*.nc"]);
+    Ok(())
+}
+
+#[test]
+fn add_directory_is_available_before_or_without_a_listing() -> Result<()> {
+    use crate::{app::panel::Panel, channel::Directory};
+
+    let mut panel = Panel::files(true);
+    assert_eq!(panel.prompt().menu, ["Open all data in this directory"]);
+    panel.key(Paste("era5/q/".into()));
+    panel.fail("Directory listing unavailable".into());
+    assert!(matches!(
+        panel.click(0),
+        Some(Operation::More(Want { role: Role::Path, names })) if names == ["era5/q/"]
+    ));
+
+    panel.set_directory(Directory {
+        host: "data-host".into(),
+        path: "/data/era5/q".into(),
+        entries: (0..100_000)
+            .map(|i| (format!("q_{i:06}.nc"), false))
+            .collect(),
+    });
+    assert!(matches!(
+        panel.key(Enter),
+        Some(Operation::More(Want { role: Role::Path, names })) if names == ["/data/era5/q"]
+    ));
+    panel.key(Char('q'));
+    assert!(
+        !panel
+            .prompt()
+            .menu
+            .iter()
+            .any(|n| n == "Open all data in this directory")
+    );
+    panel.key(Ctrl('u'));
+    panel.key(Paste("*.nc".into()));
+    assert_eq!(panel.key(Enter), Some(Operation::Apply(Menu::AddFile)));
+    assert_eq!(panel.values(), ["*.nc"]);
+    Ok(())
+}
+
+#[test]
+fn clicking_all_data_requests_the_directory_on_the_data_host() -> Result<()> {
+    use crate::channel::Directory;
+
+    let mut s = Session::new()?;
+    s.wait()?;
+    s.keys([Paste("add".into()), Enter])?;
+    let id = s
+        .server
+        .rx
+        .try_iter()
+        .find_map(|r| match r {
+            Request::ListDir(id, _) => Some(id),
+            _ => None,
+        })
+        .context("ディレクトリを要求していません")?;
+    s.server.tx.send(Reply::Directory(
+        id,
+        Ok(Directory {
+            host: "data-host".into(),
+            path: "/data/era5/q".into(),
+            entries: vec![("q_202001.nc".into(), false), ("q_202002.nc".into(), false)],
+        }),
+    ))?;
+    s.event(Event::Tick)?;
+    s.snapshot("open-directory")?;
+    s.click_row(0)?;
+    assert!(
+        s.server
+            .rx
+            .try_iter()
+            .any(|r| matches!(r, Request::Extend(_, paths) if paths == ["/data/era5/q"]))
+    );
     Ok(())
 }
 

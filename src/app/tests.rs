@@ -6,6 +6,7 @@ use crate::{
 };
 use Key::*;
 mod calculations;
+mod composition;
 mod interactions;
 mod palette;
 mod sources;

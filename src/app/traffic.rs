@@ -40,10 +40,14 @@ impl Control {
         }
         let v = &self.view;
         let m = self.m();
-        let n = v.analysis.formula().map_or_else(
-            || v.layers().len() + usize::from(v.analysis.partner().is_some()),
-            |f| f.input_planes,
-        );
+        let n = if let Some(plan) = v.analysis.plan() {
+            plan.input_planes
+        } else {
+            v.analysis.formula().map_or_else(
+                || v.layers().len() + usize::from(v.analysis.partner().is_some()),
+                |f| f.input_planes,
+            )
+        };
         // 公開 ERA5 は元の1時間面の枚数で通信量を見積もる。
         let planes_per_bin = if let Some(spec) = v.resample {
             match spec.interval {
@@ -112,7 +116,7 @@ impl Control {
             let count = if v.smooth { 121 } else { 1 };
             nt = nt.saturating_mul(years * count + usize::from(v.op == Mode::Anomaly));
             if v.filters.time.is_none() {
-                nt = nt.min(self.original.fields[v.var].nt());
+                nt = nt.min(self.original.fields[v.original_var()].nt());
             }
         }
         n.saturating_mul(nt)

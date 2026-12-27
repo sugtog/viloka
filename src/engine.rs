@@ -2,6 +2,7 @@
 mod levels;
 mod reuse;
 pub(crate) use reuse::{can_rebuild, rebuild, same_values};
+pub(crate) mod processed;
 mod retained;
 mod temporal;
 use crate::climate::Climate;
@@ -20,6 +21,7 @@ use std::{ops::Range, path::PathBuf};
 #[derive(Clone, Default)]
 pub(crate) struct ReadOptions {
     pub cache: Option<PathBuf>,
+    pub directories: catalog::DirectorySnapshot,
     /// 速報値は配信元に更新があるとブロックの配置も変わり得る。
     pub cache_epoch: Option<u64>,
     pub ahead: crate::cloud::Ahead,
@@ -42,6 +44,7 @@ pub struct Engine {
     aligned: Vec<usize>,
     resampled: Option<Sampling>,
     formula: Option<(usize, std::sync::Arc<crate::calc::Formula>)>,
+    plan: Option<std::sync::Arc<crate::calc::Plan>>,
     operands: crate::calc::Operands,
     formula_subset: bool,
     input: ReadOptions,
@@ -136,7 +139,8 @@ impl Engine {
     /// 変数を重ねるたびに背景の緯度帯や断面を取り直さない。
     /// check_extension で変数順と座標を確認し、読み取り元は新しいセッションを使う。
     pub(crate) fn reuse_cloud_planes(&mut self, previous: &mut Self) {
-        if self.formula == previous.formula
+        if self.plan == previous.plan
+            && self.formula == previous.formula
             && self.resampled == previous.resampled
             && self.input.ahead.extends(&previous.input.ahead)
         {
@@ -207,16 +211,13 @@ impl Engine {
             }
         }
         let ids = view.map(View::coordinates).unwrap_or_default();
-        ensure!(
-            ids.iter().all(|&id| id < c.fields.len()),
-            "変数が見つかりません"
-        );
+        let plan = view.and_then(|v| v.analysis.plan()).cloned();
         // 式は生の格子値から計算し、その結果を集計・リサンプリングする。
         let formula = view.and_then(|v| v.analysis.formula().map(|f| (v.var, f.clone())));
         let mut operands = crate::calc::Operands::default();
         let mut formula_subset = false;
         if let Some((slot, f)) = &formula {
-            ensure!(ids == [*slot], "数式の表示中は重ね描きできません");
+            ensure!(ids == [*slot], "計算と表示レイヤーの対応が不正です");
             formula_subset = f.ids.iter().any(|&i| {
                 c.fields
                     .get(i)
@@ -224,6 +225,23 @@ impl Engine {
             });
             operands = f.attach(&mut c, *slot, input.generation.clone(), false)?;
         }
+        if let Some(p) = &plan {
+            formula_subset = c
+                .fields
+                .iter()
+                .zip(&c.periods)
+                .any(|(s, r)| r.len() != s.meta.nt());
+            let reference = if p.includes_climate() {
+                catalog::open_reference(args)?
+            } else {
+                None
+            };
+            operands = p.attach(&mut c, input.generation.clone(), false, reference)?;
+        }
+        ensure!(
+            ids.iter().all(|&id| id < c.fields.len()),
+            "変数が見つかりません"
+        );
         // 時刻をまとめた後では、元の標本が異なる系列も同じ軸に見える。
         // 画面側と同じ順に、先に重ね描きの共通時刻・共通層を確定する。
         let mut aligned = vec![];
@@ -236,7 +254,11 @@ impl Engine {
             if let Some(v) = view {
                 c.match_grid(&v.shared)?;
             }
-            catalog::align_catalog(&mut c, &ids)?;
+            if plan.is_some() {
+                catalog::align_results(&mut c, &ids)?
+            } else {
+                catalog::align_catalog(&mut c, &ids)?
+            }
             aligned = ids.clone();
         }
         let resampled = view.and_then(|v| {
@@ -298,7 +320,9 @@ impl Engine {
             .into_iter()
             .enumerate()
             .map(|(i, s)| {
-                let cache = if formula.as_ref().is_some_and(|(slot, _)| *slot == i) {
+                let cache = if plan.as_ref().is_some_and(|p| p.derived(i))
+                    || formula.as_ref().is_some_and(|(slot, _)| *slot == i)
+                {
                     None
                 } else {
                     stats_cache(i, resampled.as_ref(), &input)
@@ -320,6 +344,7 @@ impl Engine {
             aligned,
             resampled,
             formula,
+            plan,
             operands,
             formula_subset,
             climate: Climate::default(),
@@ -333,15 +358,20 @@ impl Engine {
     // 各変数の元の期間は、重ね描きをやめたときに復元する。
     pub(crate) fn prepare(&mut self, v: &View) -> Result<()> {
         let ids = v.coordinates();
+        let available = v.analysis.plan().map_or_else(
+            || self.plan.as_ref().map_or(self.info.fields.len(), |p| p.raw),
+            |p| p.len(),
+        );
         ensure!(
-            ids.iter().all(|&i| i < self.info.fields.len())
+            ids.iter().all(|&i| i < available)
                 && v.layers().iter().all(|id| ids.contains(id))
                 && v.analysis.partner().is_none_or(|id| ids.contains(&id)),
             "変数が見つかりません"
         );
         let limited = v.time_limits.map(|ab| (ids.clone(), ab));
-        let same_formula =
-            self.formula.as_ref().map(|(i, f)| (*i, f)) == v.analysis.formula().map(|f| (v.var, f));
+        let same_formula = self.plan.as_ref() == v.analysis.plan()
+            && self.formula.as_ref().map(|(i, f)| (*i, f))
+                == v.analysis.formula().map(|f| (v.var, f));
         let same_sampling = self.resampled.as_ref().map(|s| (&s.ids, s.spec, s.input))
             == v.resample.map(|s| (&ids, s, v.resample_input));
         let same_axes = same_formula
@@ -390,8 +420,46 @@ impl Engine {
                 && self.resampled.is_none()
                 && next.resampled.is_none()
             {
-                next.operands
-                    .transfer(&self.operands, &mut next.stores, &mut self.stores);
+                let n = next
+                    .plan
+                    .as_ref()
+                    .or(self.plan.as_ref())
+                    .map_or(next.stores.len(), |p| p.raw);
+                next.operands.transfer(
+                    &self.operands,
+                    &mut next.stores[..n],
+                    &mut self.stores[..n],
+                );
+                // 式の表題や単位だけでは計算の一致を保証できない。実際の参照元、
+                // 範囲、演算が一致する先頭部分の出力だけを新しい計算へ引き渡す。
+                // 単独の数式は、入力と結果で同じ表示番号を使う。結果は外側の Store。
+                let plain = crate::calc::Operands::default();
+                let to = if next.plan.is_some() {
+                    &next.operands
+                } else {
+                    &plain
+                };
+                let from = if self.plan.is_some() {
+                    &self.operands
+                } else {
+                    &plain
+                };
+                let mut reuse = |i: usize, j: usize| {
+                    to.transfer_step(from, (i, &mut next.stores[i]), (j, &mut self.stores[j]));
+                };
+                if let (Some(to), Some(from)) = (&next.plan, &self.plan) {
+                    for id in n..n + to.common_steps(from) {
+                        reuse(id, id);
+                    }
+                } else if let (Some(to), Some((slot, f))) = (&next.plan, &self.formula)
+                    && to.starts_with(f)
+                {
+                    reuse(n, *slot);
+                } else if let (Some((slot, f)), Some(from)) = (&next.formula, &self.plan)
+                    && from.starts_with(f)
+                {
+                    reuse(*slot, n);
+                }
             }
             next.activate(&self.input.ahead);
             *self = next;
@@ -476,6 +544,9 @@ impl Engine {
                 if let Some((slot, f)) = &self.formula {
                     f.attach(&mut cat, *slot, self.input.generation.clone(), true)?;
                 }
+                if let Some(plan) = &self.plan {
+                    plan.attach(&mut cat, self.input.generation.clone(), true, None)?;
+                }
                 cat.match_grid(&v.shared)?;
                 if let Some(sampling) = &self.resampled {
                     sampling.wrap(&mut cat, &self.input, true)?;
@@ -486,7 +557,9 @@ impl Engine {
                     .into_iter()
                     .enumerate()
                     .map(|(i, s)| {
-                        let cache = if self.formula.as_ref().is_some_and(|(slot, _)| *slot == i) {
+                        let cache = if self.plan.as_ref().is_some_and(|p| p.derived(i))
+                            || self.formula.as_ref().is_some_and(|(slot, _)| *slot == i)
+                        {
                             None
                         } else {
                             stats_cache(i, self.resampled.as_ref(), &self.input)
@@ -1305,7 +1378,10 @@ impl Engine {
             done += 1;
             // 断面や領域平均に切り出す前に元の格子で微分する。隣接面は進捗に重複計上しない。
             if v.analysis.derived()
-                && !matches!(v.analysis, Analysis::Integral { .. } | Analysis::Formula(_))
+                && !matches!(
+                    v.analysis,
+                    Analysis::Integral { .. } | Analysis::Formula(_) | Analysis::Computed(_)
+                )
             {
                 crate::analysis::differentiate(v, m, &m.lat[slab.clone()], t, z, &mut |t, z| {
                     if !matches!(v.analysis, Analysis::Gradient(Axis::Time | Axis::Z)) {
@@ -1502,10 +1578,10 @@ impl Engine {
         let fields = &self.info.fields;
         let m = fields.get(v.var).context("変数が選択されていません")?;
         ensure!(v.z < m.nz() && v.t < m.nt(), "時刻または層が範囲外です");
-        if v.analysis.derived() {
+        if v.analysis.derived() && v.analysis.plan().is_none() {
             ensure!(
                 v.wind.is_none() && v.overlay.is_none() && v.mode != crate::view::Mode::Wind,
-                "解析結果の表示中は重ね描きできません。先に解析を解除してください"
+                "計算と表示レイヤーの対応が不正です"
             );
         }
         if let Some(id) = v.analysis.partner() {
@@ -1533,7 +1609,7 @@ impl Engine {
             let pair = fields
                 .get(u)
                 .zip(fields.get(w))
-                .is_some_and(|(a, b)| v.wind_pair(a, b));
+                .is_some_and(|(a, b)| v.vectors_match(a, b));
             ensure!(pair, "対応する水平風または鉛直風の組を選んでください")
         }
         ensure!(v.axes[0] != v.axes[1], "異なる2軸を選んでください");
@@ -1664,7 +1740,7 @@ fn quick_scale(v: &View, m: &crate::model::Meta) -> bool {
             && !v.varies(Axis::Time)
             && m.nt() > 1
             // 少数の集計区間でも、元の時刻列は長いことがある。
-            && (v.analysis.formula().is_some()
+            && (v.analysis.projected()
                 || v.resample.is_some()
                 || v.range_region.is_some()
                 || v.filters.active()
@@ -1861,7 +1937,7 @@ impl Bounds {
         // 極値の時刻変化に余裕を持たせる。正のみの場に負の階級を作らない。
         for ((s, observed), layer) in self.color_stats.iter_mut().zip(&self.stats).zip(current) {
             // 発散型は基準面の極値を外向きに丸める。さらに余白を足すと両端の色が空く。
-            if crate::color::diverging(&fields[layer.var], v) {
+            if crate::color::diverging(&fields[layer.var], v, layer.var) {
                 continue;
             }
             // 外れ値を既に延長色に送った場合は、分布に合わせた範囲を保つ。

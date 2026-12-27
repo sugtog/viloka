@@ -211,7 +211,7 @@ impl Control {
         // 別の面に変えたとき u,v を u,w のように読み替えない。
         // 元の地図に戻るときは上で退避した組をそのまま使う。
         if let Some([a, b]) = v.wind
-            && !v.wind_pair(&self.info.fields[a], &self.info.fields[b])
+            && !v.vectors_match(&self.info.fields[a], &self.info.fields[b])
         {
             v.wind = None;
             if v.mode == Mode::Wind {

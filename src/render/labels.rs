@@ -153,12 +153,16 @@ fn heading_text(frame: &Frame, fields: &[Meta], label: fn(&Meta) -> String) -> L
     let m = &fields[v.var];
     let mut title = Label::default();
     let converted = crate::units::converted_name(m, v, v.var);
-    if v.analysis.derived() {
-        title.derived(v, fields, label);
-    } else if v.mode == crate::view::Mode::Wind
+    if v.mode == crate::view::Mode::Wind
         && let Some([a, b]) = v.wind
     {
-        title.wind(&fields[a], &fields[b]);
+        title.vectors(v, fields, a, b);
+    } else if let Some(plan) = v.analysis.plan()
+        && plan.derived(v.var)
+    {
+        title.projected(m);
+    } else if v.analysis.plan().is_none() && v.analysis.derived() {
+        title.derived(v, fields, label);
     } else if let Some(name) = converted {
         // 換算後の量名と単位を組にする。ファイル中の識別子とその書体は保つ。
         let target = Meta {
@@ -194,7 +198,11 @@ fn heading_text(frame: &Frame, fields: &[Meta], label: fn(&Meta) -> String) -> L
     if let Some(i) = v.overlay {
         let over = &fields[i];
         title.text.push_str("  ·  ");
-        title.field(over, label);
+        if v.analysis.plan().is_some_and(|p| p.derived(i)) {
+            title.projected(over);
+        } else {
+            title.field(over, label);
+        }
         if !over.units.is_empty() {
             title
                 .text
@@ -205,7 +213,7 @@ fn heading_text(frame: &Frame, fields: &[Meta], label: fn(&Meta) -> String) -> L
         && v.mode != crate::view::Mode::Wind
     {
         title.text.push_str("  ·  ");
-        title.wind(&fields[a], &fields[b])
+        title.vectors(v, fields, a, b)
     }
     // メンバーや初期値を選んだ系列は、保存後も識別できるようにする。
     let series = super::names::series(fields, v.var);

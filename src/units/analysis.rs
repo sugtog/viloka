@@ -32,7 +32,7 @@ fn water_column_factor(m: &Meta, v: &View) -> Option<f64> {
 /// None のときは元の物理量の単位メニューをそのまま使う。
 pub(crate) fn analysis_choices(m: &Meta, v: &View) -> Option<Vec<String>> {
     match v.analysis {
-        Analysis::None | Analysis::Mean(_) | Analysis::Formula(_) => None,
+        Analysis::None | Analysis::Mean(_) | Analysis::Formula(_) | Analysis::Computed(_) => None,
         _ if water_column_factor(m, v).is_some() => Some(vec!["kg/m²".into(), "mm".into()]),
         _ => Some(vec![]),
     }
@@ -73,7 +73,7 @@ pub(super) fn quantity(m: &Meta, v: &View) -> Result<Option<(String, f64)>> {
     use Analysis::{Convergence, Curl, Divergence, GradMag, Gradient, Integral};
     if matches!(
         v.analysis,
-        Analysis::None | Analysis::Mean(_) | Analysis::Formula(_)
+        Analysis::None | Analysis::Mean(_) | Analysis::Formula(_) | Analysis::Computed(_)
     ) {
         return Ok(None);
     }
@@ -120,7 +120,9 @@ pub(super) fn quantity(m: &Meta, v: &View) -> Result<Option<(String, f64)>> {
             _ => (product(&unit, "kg m⁻²"), 1.),
         },
         Integral { .. } => (product(&unit, "m"), 1.),
-        Analysis::None | Analysis::Mean(_) | Analysis::Formula(_) => unreachable!(),
+        Analysis::None | Analysis::Mean(_) | Analysis::Formula(_) | Analysis::Computed(_) => {
+            unreachable!()
+        }
     };
     Ok(Some(result))
 }

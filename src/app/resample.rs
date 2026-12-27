@@ -43,7 +43,7 @@ impl Control {
             vec![],
         );
         // 再設定時にも、集計前の時間軸に合う候補を選べるようにする。
-        let original = &self.original.fields[self.view.var];
+        let original = &self.original.fields[self.view.original_var()];
         for method in [Method::Mean, Method::Sum] {
             if method == Method::Sum && color::classify(original) == Kind::Direction {
                 continue;
@@ -102,7 +102,8 @@ impl Control {
             .resample
             .map(|r| r.interval.to_string())
             .unwrap_or_else(|| {
-                let step = native_step(&self.original.fields[self.view.var]).unwrap_or(0);
+                let step =
+                    native_step(&self.original.fields[self.view.original_var()]).unwrap_or(0);
                 if step < 86400 {
                     "1d"
                 } else if step < 28 * 86400 {

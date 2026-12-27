@@ -169,18 +169,41 @@ impl Control {
         };
         for i in fields {
             let field = &self.info.fields[i];
+            let computed = v.analysis.plan().is_some_and(|p| p.derived(i));
             add(&mut rows, "変数", "Variable", &field.name);
             add(&mut rows, "系列", "Series", &field.variant);
             add(&mut rows, "標準名", "Standard name", &field.standard_name);
             add(&mut rows, "説明名", "Long name", &field.long_name);
             add(
                 &mut rows,
-                "元の単位",
-                "Source units",
+                if computed {
+                    "結果の単位"
+                } else {
+                    "元の単位"
+                },
+                if computed {
+                    "Result units"
+                } else {
+                    "Source units"
+                },
                 &labels::unit(&field.units),
             );
             add(&mut rows, "集計方法", "Cell methods", &field.cell_methods);
-            if let Some(calc) = v.analysis.formula() {
+            if let Some(plan) = v.analysis.plan().filter(|p| p.derived(i)) {
+                for id in plan.sources(i) {
+                    let m = &self.info.fields[id];
+                    let source = self.info.sources.get(id).map_or("", String::as_str);
+                    rows.push(format!(
+                        "{}  [{}]    {}",
+                        m.name,
+                        labels::unit(&m.units),
+                        source
+                    ));
+                }
+                for operation in plan.history(i, &self.info.fields) {
+                    add(&mut rows, "計算", "Calculation", &operation);
+                }
+            } else if let Some(calc) = v.analysis.formula() {
                 add(&mut rows, "数式", "Expression", &calc.text);
                 for &id in &calc.ids {
                     let m = &self.original.fields[id];
@@ -240,6 +263,7 @@ impl Control {
                         rows.push(format!("{label}: {} – {}  {unit}", number(lo), number(hi)));
                     }
                     if crate::color::classify(field) == crate::color::Kind::Other
+                        && !computed
                         && v.op != Quantity::Anomaly
                         && v.palette.is_none()
                     {

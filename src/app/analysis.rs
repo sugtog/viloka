@@ -22,7 +22,10 @@ impl Control {
             Axis::Z => m.nz(),
             Axis::Time => m.nt(),
         };
-        if len(axis) < 2 {
+        if len(axis) < 2
+            || self.view.analysis.axis() == Some(axis)
+            || m.reduced_xy.get(axis as usize) == Some(&true)
+        {
             return false;
         }
         if axis == Axis::Z
@@ -93,7 +96,10 @@ impl Control {
             };
             rows.push((label, op));
         }
-        if id == Menu::Gradient && self.m().nx() > 1 && self.m().ny() > 1 {
+        if id == Menu::Gradient
+            && self.analysis_axis(id, Axis::Lon)
+            && self.analysis_axis(id, Axis::Lat)
+        {
             rows.push((
                 s("水平勾配の大きさ", "Horizontal gradient magnitude"),
                 Analyze("gradient mag"),
@@ -242,7 +248,8 @@ impl Control {
             _ => unreachable!(),
         };
         let mut p = Panel::list(id, &title, vec![]);
-        let fields = &self.info.fields;
+        // 候補と実行には同じ元変数番号を使う。途中の計算スロットは風の候補にしない。
+        let fields = &self.original.fields;
         let mut found = false;
         for (u, east) in fields
             .iter()
@@ -251,7 +258,9 @@ impl Control {
         {
             for (v, north) in fields.iter().enumerate() {
                 if catalog::wind_pair(east, north)
-                    && (self.view.var == u || catalog::compatible(self.m(), east))
+                    && (self.view.analysis.projected()
+                        || self.view.var == u
+                        || catalog::compatible(self.m(), east))
                 {
                     let pair = format!("{}, {}   {}", east.name, north.name, east.variant);
                     p.add(
@@ -271,6 +280,15 @@ impl Control {
                 label,
                 "",
                 Want::op(Role::Analysis(id), pair),
+            );
+            found = true;
+        }
+        if !self.results.is_empty() {
+            p.add(
+                &s("計算結果", "Results"),
+                s("東西・南北成分を名前で指定…", "Enter component names…"),
+                "",
+                Open(Menu::Components(wind_verb(id))),
             );
             found = true;
         }
@@ -294,21 +312,43 @@ impl Control {
     }
 
     pub(super) fn analyze_wind(&mut self, id: Menu, [u, north]: [usize; 2]) -> Result<Effect> {
-        ensure!(
-            self.view.analysis.formula().is_none(),
-            "先に analysis off で数式を解除してください"
-        );
+        // 風を2成分で指定した場合は、その2つを解析の入力として確定する。
+        if self.view.analysis.projected() || self.view.overlay.is_some() {
+            let mut build = self.capture(&self.view)?;
+            let mut op = View {
+                var: u,
+                ..Default::default()
+            };
+            analysis::apply_pair(&mut op, &self.original.fields, wind_verb(id), u, north)?;
+            build.view.var = build.plan.analyze(u, &op, &self.original.fields[u])?;
+            build.view.wind = None;
+            return self.commit_build(build, false);
+        }
         let mut v = self.view.clone();
         analysis::apply_pair(&mut v, &self.info.fields, wind_verb(id), u, north)?;
         self.commit_analysis(v)
     }
 
     pub(super) fn analysis_command(&mut self, line: &str) -> Result<Effect> {
-        if self.view.analysis.formula().is_some() {
-            if line == "analysis off" {
-                return self.clear_formula();
+        if line == "analysis off" && self.view.analysis.projected() {
+            return self.clear_formula();
+        }
+        if line != "analysis off"
+            && (self.view.analysis != Analysis::None || self.view.overlay.is_some())
+        {
+            let mut build = self.capture(&self.view)?;
+            let mut next = build.view.clone();
+            // 引数の番号は画面に表示している期間を基準に解釈する。
+            next.var = self.view.var;
+            analysis::apply(&mut next, &self.info.fields, line, self.config.index_base)?;
+            build.view.var = build.plan.analyze(build.view.var, &next, self.m())?;
+            build.view.axes = next.axes;
+            build.view.picks = next.picks;
+            build.view.zoom = next.zoom;
+            if let Some(a) = next.analysis.axis() {
+                build.reduce(a)
             }
-            anyhow::bail!("先に analysis off で数式を解除するか、calc の式内で計算してください")
+            return self.commit_build(build, false);
         }
         let mut v = self.view.clone();
         analysis::apply(&mut v, &self.info.fields, line, self.config.index_base)?;

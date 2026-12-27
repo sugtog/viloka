@@ -147,6 +147,13 @@ fn inputs(original: &Description, view: &View) -> Result<(Vec<(String, String)>,
         }
     }
     ensure!(view.layers().iter().all(|i| ids.contains(i)), "{SERIES}");
+    if let Some(plan) = view.analysis.plan() {
+        plan.validate(original.fields.len())?;
+        ensure!(ids.iter().all(|&i| i < plan.len()), "{SERIES}");
+        ids = ids.into_iter().flat_map(|id| plan.sources(id)).collect();
+        ids.sort_unstable();
+        ids.dedup();
+    }
     let mut series = vec![];
     let mut meta = vec![];
     for i in ids {
@@ -165,12 +172,23 @@ pub(crate) fn aligned(original: &Description, view: &View) -> Result<Description
         ensure!(ids == [view.var], "{SERIES}");
         f.project(&mut info, view.var)?;
     }
+    if let Some(plan) = view.analysis.plan() {
+        plan.project(&mut info)?;
+    }
+    ensure!(
+        ids.iter().all(|&i| i < info.fields.len()) && view.var < info.fields.len(),
+        "{SERIES}"
+    );
     if ids.len() > 1
         && ids
             .iter()
             .any(|&i| !catalog::compatible(&info.fields[view.var], &info.fields[i]))
     {
-        info.fields = catalog::display_fields(&original.fields, &ids, &view.shared)?;
+        info.fields = if view.analysis.plan().is_some() {
+            catalog::display_results(&info.fields, &ids, &view.shared)?
+        } else {
+            catalog::display_fields(&info.fields, &ids, &view.shared)?
+        };
     }
     info.resample(view)?;
     info.limit(view)?;

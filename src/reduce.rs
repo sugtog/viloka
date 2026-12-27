@@ -137,6 +137,16 @@ fn time_weights<'a>(v: &View, m: &'a Meta) -> Result<&'a [f64]> {
     Ok(&[])
 }
 
+pub(crate) fn validate_mean(v: &View, m: &Meta, axis: Axis) -> Result<()> {
+    ensure!(
+        m.area.is_empty() || m.area.len() == m.nx() * m.ny(),
+        "セル面積の形状が不正です"
+    );
+    select(v, m, axis, 1, !m.area.is_empty())?;
+    time_weights(v, m)?;
+    Ok(())
+}
+
 struct Mean {
     sum: Vec<f64>,
     weight: Vec<f64>,

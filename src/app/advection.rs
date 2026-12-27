@@ -44,6 +44,7 @@ impl Direction {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Choice {
     direction: Direction,
+    change_direction: bool,
     names: Vec<String>,
     paths: Vec<String>,
     wind_height: Option<f64>,
@@ -242,6 +243,7 @@ impl Control {
             choices.push((
                 Choice {
                     direction,
+                    change_direction: false,
                     names: items.iter().map(|w| w.name.clone()).collect(),
                     paths,
                     wind_height: items[0].height,
@@ -363,9 +365,10 @@ impl Control {
                 .choices(vec![])
                 .into_iter()
                 .filter(|(c, _)| c.direction == direction);
-            if let Some((choice, false)) = choices.next()
+            if let Some((mut choice, false)) = choices.next()
                 && choices.next().is_none()
             {
+                choice.change_direction = true;
                 return self.apply_advection(choice, true);
             }
             return self.open_advection();
@@ -377,6 +380,7 @@ impl Control {
         self.apply_advection(
             Choice {
                 direction,
+                change_direction: false,
                 names: names.iter().map(|s| s.to_string()).collect(),
                 paths: vec![],
                 wind_height: None,
@@ -445,6 +449,50 @@ impl Control {
             None
         };
         let w = (direction != Horizontal).then(|| *ids.last().unwrap());
+        // 風を指定したら現在の場に適用する。直前の移流で方向だけを
+        // 指定し直したときは、同じスカラー量の移流成分を切り替える。
+        if self.has_result()
+            && (self
+                .view
+                .analysis
+                .formula()
+                .is_none_or(|f| f.is_advection() && !choice.change_direction)
+                || self.view.op != crate::view::Operation::Raw
+                || self.view.resample.is_some()
+                || self.view.filters.active())
+            || self.view.overlay.is_some()
+        {
+            let mut build = self.capture(&self.view)?;
+            let info = build.projected(&self.original)?;
+            let scalar = &info.fields[build.view.var];
+            for (&i, &kind) in ids.iter().zip(direction.kinds()) {
+                validate(scalar, &self.original.fields[i], kind)?;
+            }
+            let mut names = Names {
+                count: info.fields.len(),
+                base,
+                ..Default::default()
+            };
+            names
+                .entries
+                .insert("ans".into(), Symbol::Field(build.view.var));
+            let mut f = Formula::bind(
+                "ans",
+                &names.parse("ans")?,
+                &names,
+                &info.fields,
+                build.plan.when,
+            )?;
+            Arc::make_mut(&mut f).period = build.plan.period;
+            let result = f.advected(&info.fields, horizontal, w)?;
+            let heights = result.surface_heights(&info.fields);
+            build.view.var = build.plan.formula(result)?;
+            let effect = self.commit_build(build, false)?;
+            if let Some([a, b]) = heights {
+                self.notice = height_note(a, b, self.english())
+            }
+            return Ok(effect);
+        }
         let fields = &self.original.fields;
         let source = if let Some(f) = self.view.analysis.formula() {
             f.clone()

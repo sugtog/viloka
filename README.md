@@ -153,6 +153,18 @@ If **Variables & layers** opens, choose the combination to plot and press **Ente
 
 For a list of launch options, use `vl --help` (`vl -h`, `vl help`). The `vl --version` command prints the installed version.
 
+### Add a directory to an open plot
+
+If you started Viloka with file paths, type `add` or choose **Variables & layers → Add a file**. Navigate to a directory and select **Open all data in this directory**. Viloka opens the supported files directly inside it and combines compatible time steps and levels. It skips subdirectories. Over SSH, the browser lists files on the server.
+
+For example, to add all data in `era5/q/` relative to the directory where you started Viloka, enter this line in the plot window.
+
+```text
+add era5/q/
+```
+
+If you already opened one month, the full series appears as a separate choice so your existing plot keeps its dates. Selecting the same directory again does not add a duplicate.
+
 ### Choose variables and times in public ERA5
 
 The built-in Google Cloud source provides hourly ERA5 data on 37 pressure levels at 0.25° resolution. Use `vl -g era5` to choose from 11 variables. For example, `vl -g era5 q,u,v` opens specific humidity and both horizontal wind components. Viloka fetches the data it needs as you explore.
@@ -257,7 +269,7 @@ Use `analysis off` to clear the current calculation. Repeat `clim` or `anomaly` 
 
 Use the formula editor or enter an expression at `vl>`. Choose **Analysis → Formula** or type `calc` to open the editor. Type or paste an expression, or click variables, constants, functions and operators to insert them at the cursor. **Tab** inserts the selected item. The editor previews the expression as you type. Press **Enter** to calculate the result.
 
-Variables can come from the same file or from different files. Viloka matches times and levels by coordinate and requires the same horizontal grid. It converts recognized units to SI and evaluates the formula before resampling, climatologies and filters. Missing values propagate. You can apply `advection` to the result. Use `calc off` to return to the source field.
+Variables can come from the same file or from different files. Viloka matches times and levels by coordinate and converts recognized units to SI. The horizontal grids must match. Missing values propagate through the expression. You can apply `advection` to the result. Use `calc off` to return to the source field.
 
 | Example | Result |
 |---|---|
@@ -271,6 +283,30 @@ Variables can come from the same file or from different files. Viloka matches ti
 - **Operators and functions.** Expressions support `+ - * / ^`, parentheses, `abs`, `sqrt`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `exp`, `ln` or `log` (natural logarithm) and `log10`. Logarithms and exponentials take dimensionless arguments. Trigonometric functions use radians. The editor also accepts LaTeX fractions, powers, roots, derivatives and definite integrals.
 - **Coordinates and units.** `dx` and `dy` differentiate per meter, `dp` per Pa, `dz` per meter of height and `dt` per second. You can also specify an axis, for example `diff(q,lev)`. A pressure-level `integral` with `lev` uses positive pressure thickness divided by gravity. With `p`, the integral is signed and uses Pa, without dividing by gravity.
 - **Advection.** The advective tendency is the negative dot product of velocity and the scalar gradient. In the advection examples, the vertical component `w` must match the vertical coordinate. Use pressure velocity (ω, Pa s⁻¹) on pressure levels and upward velocity (m s⁻¹) on height levels.
+
+### Chain calculations and overlay results
+
+Each gradient, mean or integral uses the result of the previous step. For example, `gradient mag; integral lev 1000..500` integrates the gradient magnitude, which can differ from the gradient magnitude of the integral. To filter the gradient magnitude, calculate it first and then apply the filter.
+
+In a formula, `ans` refers to the current result, including earlier calculations, while a name such as `q` still refers to the input variable. You can insert the current result from **Results** in the formula editor. If a variable already uses `ans`, the editor shows the available name, for example `ans_`. Display units, color settings and the scale and offset used for plotting do not enter the calculation.
+
+For example, start with a map of specific humidity and matching horizontal wind and pressure velocity. In the plot window, calculate three-dimensional moisture advection and integrate it from 1000 to 500 hPa. The result is a mass tendency per unit area (kg m⁻² s⁻¹).
+
+```text
+advection 3d u v w; integral lev 1000..500
+```
+
+To overlay the water vapor mass in the same layer (kg m⁻²) as contours, enter the following formula. The shaded field stays unchanged.
+
+```text
+overlay calc water = integral(q,lev,1000,500)
+```
+
+In the GUI, press **+** and choose **Contour → Contour from a formula**. You can overlay an input variable, a new expression or a named result.
+
+Names are available while the dataset is open in this session. Choose a short identifier that does not conflict with an input, constant, function or reserved name. In this example, `overlay water` restores the contours after `overlay off`, and `main water` makes the water vapor mass the shaded field.
+
+In another example, `calc qu = q*u` and `calc qv = q*v` define the two horizontal moisture flux components. With matching grids, coordinates and units, `convergence qu qv` computes their convergence and `wind qu qv` overlays the vectors. Supply the eastward component first and the northward component second.
 
 ## Save calculated data
 
@@ -352,7 +388,8 @@ The examples in this reference are independent. Substitute your own variable nam
 | Task | How it works | Examples |
 |---|---|---|
 | Data selection | `datasets` lists registered datasets. For file inputs, `add` opens a file browser. `details` shows metadata. | `vars q`, `vars u v` and `vars q u v` select a scalar, wind alone or both. |
-| Layers | In `layers`, choose whether to interpolate mismatched horizontal grids. `overlay off` removes contours and `wind off` removes vectors. | `main q` selects specific humidity. `overlay u` adds contours and `wind u v` adds arrows. |
+| Calculated fields | Use `ans` for the current result or reuse a name from `calc`. The two examples are independent. | `gradient lon; calc u*ans` multiplies the zonal gradient by the eastward wind. `calc u*q; integral lev 1000..500` integrates the zonal moisture flux. |
+| Layers | In `layers`, choose whether to interpolate mismatched horizontal grids. `overlay off` removes contours and `wind off` removes vectors. | `main q` selects specific humidity. `overlay u` adds contours, `overlay calc` opens the contour formula editor and `wind u v` adds arrows. |
 | Plot style | Choose filled contours, a colored mesh or contour lines. For contour labels, click the switch or press **← →**. | `style contourf`, `style pcolormesh` or `style contour`. `contour 0.7 blue off` sets line width and color and hides the labels. |
 | Vectors | Set spacing, length and color. On a vertical section, pair the horizontal component along the section with vertical velocity (`w`). | `vector 25 1.5 blue`. Use `wind u w` on longitude–level sections or `wind v w` on latitude–level sections. `vector vertical 2` doubles the vertical scale. |
 | Map and land mask | Choose among nine projections with `proj`. `center` sets projection parameters. Use `land on` or `land off` for the land mask. | `proj robinson` selects the Robinson projection. `land #333333` sets the mask color. |

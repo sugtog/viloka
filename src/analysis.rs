@@ -1,6 +1,7 @@
 //! 表示する変数に適用する解析。入力の格子や変数定義は変更しない。
 pub(crate) mod horizontal;
 pub(crate) mod integral;
+pub(crate) mod stage;
 use crate::{
     catalog, commands,
     model::{Meta, Plane},
@@ -30,6 +31,8 @@ pub enum Analysis {
     Curl(usize),
     /// 入力番号を確定した式を、保存・再描画・SSH で同じように使う。
     Formula(std::sync::Arc<crate::calc::Formula>),
+    /// 依存する演算を入力順に保持。主変数・等値線・風はそれぞれ独立した出力を指す。
+    Computed(std::sync::Arc<crate::calc::Plan>),
 }
 impl Analysis {
     pub fn derived(&self) -> bool {
@@ -41,6 +44,16 @@ impl Analysis {
         } else {
             None
         }
+    }
+    pub(crate) fn plan(&self) -> Option<&std::sync::Arc<crate::calc::Plan>> {
+        if let Self::Computed(p) = self {
+            Some(p)
+        } else {
+            None
+        }
+    }
+    pub(crate) fn projected(&self) -> bool {
+        matches!(self, Self::Formula(_) | Self::Computed(_))
     }
     pub fn axis(&self) -> Option<Axis> {
         match *self {

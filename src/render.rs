@@ -243,13 +243,12 @@ pub(crate) fn outside_counts(frame: &Frame, scale: &Scale, id: usize) -> [usize;
 pub fn scale(frame: &Frame, fields: &[Meta], id: usize) -> Result<Scale> {
     let view = &frame.view;
     let layer = frame.layer(id);
-    let primary = id == view.var;
     let color_min = layer.color_min.unwrap_or(layer.min);
     let color_max = layer.color_max.unwrap_or(layer.max);
     let mut scale = color::plot_scale(
         &fields[id],
         view,
-        primary,
+        id,
         [color_min, color_max],
         if layer.trimmed {
             AutoScale::Trimmed

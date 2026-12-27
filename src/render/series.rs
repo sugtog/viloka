@@ -87,7 +87,12 @@ fn trace(cr: &Context, pen: Pen<'_>, g: &Geometry, frame: &Frame, fields: &[Meta
             cr.set_dash(&[6. * u, 4. * u], 0.);
         }
         let v = &layer.values;
-        let direction = !frame.view.analysis.derived() && classify(m) == Kind::Direction;
+        let direction = frame
+            .view
+            .analysis
+            .plan()
+            .map_or(!frame.view.analysis.derived(), |p| !p.signed(layer.var))
+            && classify(m) == Kind::Direction;
         let wraps = 180. * frame.view.transform.factor.abs();
         // 欠測期間や風向の折り返しに線を引かない。孤立した観測点は丸で示す。
         let linked = |i: usize| {
@@ -144,7 +149,16 @@ fn trace(cr: &Context, pen: Pen<'_>, g: &Geometry, frame: &Frame, fields: &[Meta
                 rgb(cr, pen.theme.accent_text);
             }
             let mut legend_name = names::Label::default();
-            legend_name.field(m, names::compact);
+            if frame
+                .view
+                .analysis
+                .plan()
+                .is_some_and(|p| p.derived(layer.var))
+            {
+                legend_name.projected(m);
+            } else {
+                legend_name.field(m, names::compact);
+            }
             let names::Label { text, italic } = legend_name;
             let size = 14. * u;
             let width = pen.fonts.width_mixed(cr, &text, size, &italic);

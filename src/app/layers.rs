@@ -56,7 +56,18 @@ impl Control {
         if self.view.series {
             return Vec::new();
         }
-        self.wind_options_for(&self.view)
+        let mut rows = self.wind_options_for(&self.view);
+        if self.view.map() && self.results.len() >= 2 {
+            rows.push((
+                tr(
+                    self.english(),
+                    "計算した東西・南北成分を指定…",
+                    "Use calculated components…",
+                ),
+                Operation::Open(Menu::Components("wind")),
+            ));
+        }
+        rows
     }
 
     pub(super) fn variable_wind_options(&self) -> Vec<(String, Operation)> {
@@ -70,7 +81,34 @@ impl Control {
         let s = |a: &str, b: &str| tr(en, a, b);
         let v = &self.draft;
         let fields = &self.original.fields;
-        let name = |i: usize| crate::render::names::option(fields, &self.original.sources, i);
+        let mut projected = None;
+        if let Some(p) = v.analysis.plan() {
+            let mut info = (*self.original).clone();
+            if p.project(&mut info).is_ok() {
+                projected = Some(info)
+            }
+        }
+        let name = |i: usize| {
+            if i < fields.len() {
+                crate::render::names::option(fields, &self.original.sources, i)
+            } else {
+                projected
+                    .as_ref()
+                    .and_then(|info| info.fields.get(i))
+                    .map(|m| m.name.clone())
+                    .unwrap_or_default()
+            }
+        };
+        let results = |p: &mut Panel, overlay: bool| {
+            for key in self.results.keys().filter(|n| self.named_result(n)) {
+                p.add(
+                    &s("計算結果", "Results"),
+                    key.clone(),
+                    "",
+                    ResultField(key.clone(), overlay),
+                );
+            }
+        };
         let list = |title: String, rows| Panel::list(id, &title, rows);
         let none = s("なし", "None");
         let wind_title = if v.vertical_section() {
@@ -78,7 +116,7 @@ impl Control {
         } else {
             s("水平風", "Horizontal wind")
         };
-        let wind = |[u, w]: [usize; 2]| format!("{}, {}", fields[u].name, fields[w].name);
+        let wind = |[u, w]: [usize; 2]| format!("{}, {}", name(u), name(w));
         match id {
             Menu::Build => {
                 let kind = match v.mode {
@@ -91,8 +129,17 @@ impl Control {
                     format!("{}   {kind}", s("描き方", "Plot style")),
                     Open(Menu::MainMode),
                 )];
+                let primary = if v.analysis.formula().is_some()
+                    || (v.analysis.derived() && v.analysis.plan().is_none())
+                {
+                    let mut label = crate::render::names::Label::default();
+                    label.result(v, &self.info.fields, v.var);
+                    label.text
+                } else {
+                    name(v.var)
+                };
                 rows.push((
-                    format!("{}   {}", s("主変数", "Main variable"), name(v.var)),
+                    format!("{}   {}", s("主変数", "Main variable"), primary),
                     Open(Menu::MainVar),
                 ));
                 if v.mode != Style::Lines && self.has_overlay() {
@@ -120,6 +167,7 @@ impl Control {
                     s("主変数", "Main variable"),
                     (0..fields.len()).map(|i| (name(i), Main(i))).collect(),
                 );
+                results(&mut page, false);
                 self.more_variables(&mut page, Role::Main);
                 page.select_op(Main(v.var))
             }
@@ -137,11 +185,20 @@ impl Control {
             Menu::ContourVar => {
                 let mut rows = vec![(none, Contour(None))];
                 for i in 0..fields.len() {
-                    if i != v.var {
+                    if i != v.var || self.has_result() && v.analysis.plan().is_none() {
                         rows.push((name(i), Contour(Some(i))))
                     }
                 }
                 let mut page = list(s("等値線", "Contour"), rows);
+                if self.chosen {
+                    page.add(
+                        &s("計算結果", "Results"),
+                        s("数式で等値線を重ねる…", "Contour from a formula…"),
+                        "",
+                        ContourFormula,
+                    );
+                    results(&mut page, true);
+                }
                 self.more_variables(&mut page, Role::Contour);
                 page.select_op(Contour(v.overlay))
             }

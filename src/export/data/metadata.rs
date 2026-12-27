@@ -69,7 +69,12 @@ pub(crate) fn stem(v: &View, fields: &[Meta]) -> String {
 
 fn field(v: &View, fields: &[Meta], id: usize, used: &mut HashSet<String>) -> Result<Field> {
     let m = fields.get(id).context("変数が見つかりません")?;
-    let mut key = m.name.rsplit('/').next().unwrap_or(&m.name).to_owned();
+    let computed = v.analysis.plan().is_some_and(|p| p.derived(id));
+    let mut key = if computed {
+        m.name.clone()
+    } else {
+        m.name.rsplit('/').next().unwrap_or(&m.name).to_owned()
+    };
     let converted = units::converted_name(m, v, id);
     let mut name = converted
         .unwrap_or(if m.long_name.is_empty() {
@@ -78,11 +83,13 @@ fn field(v: &View, fields: &[Meta], id: usize, used: &mut HashSet<String>) -> Re
             &m.long_name
         })
         .to_owned();
-    let mut derived = converted.is_some();
+    let mut derived = converted.is_some() || computed;
     if id == v.var {
-        derived |= v.analysis.derived() || v.transform.factor != 1. || v.transform.offset != 0.;
+        derived |= (v.analysis.plan().is_none() && v.analysis.derived())
+            || v.transform.factor != 1.
+            || v.transform.offset != 0.;
         match &v.analysis {
-            Analysis::None | Analysis::Mean(_) => {}
+            Analysis::None | Analysis::Mean(_) | Analysis::Computed(_) => {}
             Analysis::Formula(f) => {
                 key = m.name.clone();
                 name = m.name.clone();
@@ -139,6 +146,10 @@ fn field(v: &View, fields: &[Meta], id: usize, used: &mut HashSet<String>) -> Re
             v.analysis,
             Analysis::Gradient(Axis::Time) | Analysis::Formula(_)
         )
+        && !v
+            .analysis
+            .plan()
+            .is_some_and(|p| p.formula_at(id).is_some())
         && (v.varies(Axis::Time) || !matches!(v.pick(Axis::Time), Pick::Mean(..)))
         && let Some(method) = m.time_method()
     {
@@ -163,7 +174,16 @@ fn field(v: &View, fields: &[Meta], id: usize, used: &mut HashSet<String>) -> Re
             derived = true;
         }
     }
-    let standard_name = if derived {
+    // 計算側が保存した標準名は、平均などで物理量が保たれた場合に限られる。
+    let unchanged_result = computed
+        && converted.is_none()
+        && v.op == Operation::Raw
+        && !v.filters.active()
+        && (id != v.var || (v.transform.factor == 1. && v.transform.offset == 0.))
+        && !Axis::ALL
+            .into_iter()
+            .any(|a| !v.varies(a) && matches!(v.pick(a), Pick::Mean(..)));
+    let standard_name = if derived && !unchanged_result {
         String::new()
     } else {
         m.standard_name.clone()
@@ -224,13 +244,34 @@ impl Grid {
             .collect::<Result<_>>()?;
         grid.title = grid.fields[0].long_name.clone();
         let mut ops = vec![format!("Viloka {} grid export", env!("CARGO_PKG_VERSION"))];
+        let mut source_ids = Vec::new();
         for id in v.layers() {
+            let inputs = v
+                .analysis
+                .plan()
+                .map_or_else(|| vec![id], |p| p.sources(id));
+            for input in inputs {
+                if !source_ids.contains(&input) {
+                    source_ids.push(input);
+                }
+            }
+        }
+        for &id in &source_ids {
             let f = &fields[id];
             if !f.cell_methods.is_empty() {
                 ops.push(format!("{} source cells ({})", f.name, f.cell_methods));
             }
         }
-        if let Some(f) = v.analysis.formula() {
+        if let Some(plan) = v.analysis.plan() {
+            let mut recorded = HashSet::new();
+            for id in v.layers() {
+                for operation in plan.history(id, fields) {
+                    if recorded.insert(operation.clone()) {
+                        ops.push(operation);
+                    }
+                }
+            }
+        } else if let Some(f) = v.analysis.formula() {
             ops.push(f.export_operation(fields, v.var));
         }
         if let Some(s) = v.resample {
@@ -287,11 +328,184 @@ impl Grid {
             ));
         }
         grid.history = ops.join(", ");
-        grid.source = format!("Viloka, {}", m.name);
+        grid.source = format!(
+            "Viloka, {}",
+            source_ids
+                .iter()
+                .map(|&i| fields[i].name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
         if r.arco {
             grid.source="Copernicus Climate Change Service (C3S), ECMWF. ERA5 hourly data on pressure levels, https://doi.org/10.24381/cds.bd0915c6. ARCO-ERA5 on Google Cloud, https://github.com/google-research/arco-era5".into();
             grid.attribution=Some("Contains modified Copernicus Climate Change Service information. Subset and processed using Viloka. ERA5 data licensed under CC BY 4.0, https://creativecommons.org/licenses/by/4.0/".into());
         }
         Ok(grid)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        calc::{Formula, Names, Plan},
+        time::Stamp,
+        view::{Description, Frame},
+    };
+    use std::sync::Arc;
+
+    fn description(fields: Vec<Meta>) -> Description {
+        let sources = fields.iter().map(|m| format!("{}.nc", m.name)).collect();
+        Description {
+            inventory: Default::default(),
+            initial_periods: vec![None; fields.len()],
+            revision: 0,
+            fields,
+            sources,
+            warnings: vec![],
+            registered: vec![],
+            remote: false,
+            cwd: Default::default(),
+            host: String::new(),
+        }
+    }
+
+    #[test]
+    fn computed_overlay_preserves_primary_metadata_and_records_inputs() -> Result<()> {
+        let m = Meta {
+            name: "t".into(),
+            standard_name: "air_temperature".into(),
+            units: "K".into(),
+            cell_methods: "time: mean".into(),
+            lon: vec![0., 1., 2.],
+            lat: vec![0., 1., 2.],
+            times: vec![Stamp::default()].into(),
+            ..Default::default()
+        };
+        let mut info = description(vec![m.clone()]);
+        let mut plan = Plan::new(1);
+        let gradient = plan.analyze(
+            0,
+            &View {
+                analysis: Analysis::Gradient(Axis::Lon),
+                ..Default::default()
+            },
+            &m,
+        )?;
+        plan.project(&mut info)?;
+        let view = View {
+            overlay: Some(gradient),
+            analysis: Analysis::Computed(Arc::new(plan)),
+            ..Default::default()
+        };
+        let grid = Grid::new(&view, &info.fields, DataRange::default())?;
+        assert_eq!(grid.fields[0].standard_name, "air_temperature");
+        assert!(!grid.fields[0].derived);
+        assert!(grid.fields[1].standard_name.is_empty());
+        assert!(grid.fields[1].derived);
+        assert_eq!(grid.fields[1].units, "K m-1");
+        assert!(grid.history.contains("gradient lon"));
+        assert!(grid.history.contains("t source cells (time: mean)"));
+        assert_eq!(grid.source, "Viloka, t");
+        assert!(!crate::color::diverging(&info.fields[0], &view, 0));
+        assert!(crate::color::diverging(
+            &info.fields[gradient],
+            &view,
+            gradient
+        ));
+        let frame = Frame {
+            view,
+            ..Default::default()
+        };
+        let title = crate::render::labels::title(&frame, &info.fields);
+        assert!(title.contains("Air temperature (t)"));
+        assert!(title.contains("Zonal gradient"));
+        Ok(())
+    }
+
+    #[test]
+    fn formula_division_keeps_its_label_and_both_sources() -> Result<()> {
+        let fields = ["t", "s"].map(|name| Meta {
+            name: name.into(),
+            units: "K".into(),
+            standard_name: "air_temperature".into(),
+            cell_methods: "time: mean".into(),
+            lon: vec![0., 1., 2.],
+            lat: vec![0., 1., 2.],
+            times: vec![Stamp::default()].into(),
+            ..Default::default()
+        });
+        let mut info = description(fields.into());
+        let names = Names::new(&info, 0);
+        let parsed = names.parse("t / s")?;
+        let formula = Formula::bind("t / s", &parsed, &names, &info.fields, None)?;
+        let mut plan = Plan::new(2);
+        let result = plan.formula(formula)?;
+        plan.project(&mut info)?;
+        let view = View {
+            var: result,
+            analysis: Analysis::Computed(Arc::new(plan)),
+            ..Default::default()
+        };
+        let grid = Grid::new(&view, &info.fields, DataRange::default())?;
+        assert_eq!(grid.fields[0].long_name, "t / s");
+        assert!(grid.fields[0].standard_name.is_empty());
+        assert!(grid.fields[0].cell_methods.is_empty());
+        assert_eq!(grid.source, "Viloka, t, s");
+        assert!(grid.history.contains("calc t / s"));
+        let frame = Frame {
+            view,
+            ..Default::default()
+        };
+        assert_eq!(crate::render::labels::title(&frame, &info.fields), "t / s");
+        Ok(())
+    }
+
+    #[test]
+    fn pressure_integral_exports_without_a_pressure_axis() -> Result<()> {
+        let m = Meta {
+            name: "q".into(),
+            standard_name: "specific_humidity".into(),
+            units: "kg/kg".into(),
+            lon: vec![0., 1., 2.],
+            lat: vec![0., 1., 2.],
+            levels: vec![1000., 850., 500.],
+            z_unit: "hPa".into(),
+            z_down: true,
+            ..Default::default()
+        };
+        let mut info = description(vec![m.clone()]);
+        let mut plan = Plan::new(1);
+        let result = plan.analyze(
+            0,
+            &View {
+                analysis: Analysis::Integral {
+                    axis: Axis::Z,
+                    bounds: [950., 600.],
+                },
+                ..Default::default()
+            },
+            &m,
+        )?;
+        plan.project(&mut info)?;
+        let view = View {
+            var: result,
+            analysis: Analysis::Computed(Arc::new(plan)),
+            ..Default::default()
+        };
+        let grid = Grid::new(&view, &info.fields, DataRange::default())?;
+        assert!(grid.levels.is_empty());
+        assert_eq!(grid.fields[0].units, "kg m-2");
+        assert!(grid.fields[0].standard_name.is_empty());
+        assert!(grid.history.contains("integral lev 950..600 hPa"));
+        let frame = Frame {
+            view,
+            ..Default::default()
+        };
+        let title = crate::render::labels::title(&frame, &info.fields);
+        assert!(
+            title.contains("Vertical integral") && title.contains("950") && title.contains("600")
+        );
+        Ok(())
     }
 }

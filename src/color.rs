@@ -121,6 +121,10 @@ fn labels(meta: &Meta) -> [String; 3] {
 
 /// 入力時点で既に偏差・差分の変数。配色と温度の単位変換で共用する。
 pub(crate) fn anomaly(meta: &Meta) -> bool {
+    // 計算式の名前に偏差変数が含まれていても、結果が温度差とは限らない。
+    if let Some(difference) = meta.temperature_difference {
+        return difference;
+    }
     labels(meta).iter().any(|s| {
         s.split('_')
             .any(|v| matches!(v, "anomaly" | "anom" | "difference" | "diff"))
@@ -459,7 +463,20 @@ fn palette_defaults(meta: &Meta, anomaly_mode: bool, custom: bool) -> PaletteDef
 }
 
 // 微分した量の符号と単位は元変数とは異なる。例えば降水強度の勾配は発散色で示す。
-fn plot_defaults(meta: &Meta, view: &View, primary: bool) -> PaletteDefaults {
+fn plot_defaults(meta: &Meta, view: &View, id: usize) -> PaletteDefaults {
+    let primary = id == view.var;
+    if let Some(plan) = view.analysis.plan() {
+        if plan.signed(id) {
+            return PaletteDefaults {
+                rain: false,
+                cyclic: false,
+                signed: true,
+                name: "cmocean.balance",
+            };
+        }
+        let custom = primary && (view.transform.factor != 1. || view.transform.offset != 0.);
+        return palette_defaults(meta, view.difference(), custom);
+    }
     if primary && view.analysis.formula().is_some_and(|f| f.signed()) {
         return PaletteDefaults {
             rain: false,
@@ -496,22 +513,23 @@ fn plot_defaults(meta: &Meta, view: &View, primary: bool) -> PaletteDefaults {
 }
 
 pub(crate) fn default_palette(meta: &Meta, view: &View) -> &'static str {
-    plot_defaults(meta, view, true).name
+    plot_defaults(meta, view, view.var).name
 }
 
-pub(crate) fn diverging(meta: &Meta, view: &View) -> bool {
-    plot_defaults(meta, view, true).signed
+pub(crate) fn diverging(meta: &Meta, view: &View, id: usize) -> bool {
+    plot_defaults(meta, view, id).signed
 }
 
 pub(crate) fn plot_scale(
     meta: &Meta,
     view: &View,
-    primary: bool,
+    id: usize,
     range: [f64; 2],
     auto: AutoScale,
 ) -> Result<Scale> {
+    let primary = id == view.var;
     build_scale(
-        plot_defaults(meta, view, primary),
+        plot_defaults(meta, view, id),
         range,
         if primary {
             view.palette.as_deref()
@@ -756,11 +774,11 @@ mod tests {
             ),
         ] {
             view.analysis = analysis;
-            let scale = plot_scale(&rain, &view, true, [1., 3.], AutoScale::Standard)?;
+            let scale = plot_scale(&rain, &view, view.var, [1., 3.], AutoScale::Standard)?;
             assert_eq!(scale.palette, default_palette(&rain, &view));
             assert!(!scale.rain_bins() && !scale.cyclic);
             assert_eq!(scale.merged_zero(), signed);
-            assert_eq!(diverging(&rain, &view), signed);
+            assert_eq!(diverging(&rain, &view, view.var), signed);
             assert_eq!(scale.levels[0] < 0., signed);
         }
         Ok(())

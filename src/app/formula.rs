@@ -11,20 +11,33 @@ use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Calculation {
-    Formula(String, Parsed),
+    Formula(String, Parsed, usize, bool),
     Advection(super::advection::Choice),
 }
 
 impl Control {
     pub(super) fn formula_text(&self) -> &str {
-        self.view.analysis.formula().map_or("", |f| f.text.as_str())
+        // 移流の内部的な変数番号を入力式として見せない。
+        self.view
+            .analysis
+            .formula()
+            .filter(|f| !f.is_advection())
+            .map_or("", |f| f.text.as_str())
     }
-    pub(super) fn formula_preview(&self, input: &str) -> Result<String> {
-        let p = Names::new(&self.original, self.config.index_base).parse(input)?;
-        let mut text = p.tree.display(&self.original.fields);
+    pub(super) fn formula_preview(&self, input: &str, overlay: bool) -> Result<String> {
+        let mut names = self.result_names();
+        let mut p = names.parse(input)?;
+        let mut description = None;
+        if p.tree.fields().iter().any(|&i| i >= names.count) {
+            let (_, resolved, info) = self.bind_results(p, &mut names, overlay)?;
+            description = Some(info);
+            p = resolved;
+        }
+        let fields = &description.as_ref().unwrap_or(&self.original).fields;
+        let mut text = p.tree.display(fields);
         let missing = p.tree.pending();
         if missing.is_empty() {
-            let unit = p.unit(&self.original.fields)?;
+            let unit = p.unit(fields)?;
             if !unit.is_empty() {
                 text.push_str(&format!("  [{}]", crate::units::display(&unit)));
             }
@@ -38,39 +51,59 @@ impl Control {
         Ok(text)
     }
     pub(super) fn formula_command(&mut self, input: &str) -> Result<Effect> {
-        if input == "off" {
+        self.formula_for(input, false)
+    }
+    pub(super) fn formula_for(&mut self, input: &str, overlay: bool) -> Result<Effect> {
+        if overlay {
+            ensure!(
+                self.chosen && !self.view.series,
+                "時系列では重ね描きできません"
+            );
+            ensure!(
+                self.view.mode != Mode::Lines,
+                "等値線を重ねるには主変数を塗り分けにしてください"
+            );
+        }
+        if input == "off" && !overlay {
             return self.clear_formula();
         }
-        let names = Names::new(&self.original, self.config.index_base);
+        let names = self.result_names();
         let parsed = names.parse(input)?;
         let pending = parsed.tree.pending();
         if !pending.is_empty() {
             return Ok(Effect::Calculate(
                 pending,
-                Box::new(Calculation::Formula(input.into(), parsed)),
+                Box::new(Calculation::Formula(
+                    input.into(),
+                    parsed,
+                    names.count,
+                    overlay,
+                )),
             ));
         }
-        self.show_formula(input, &parsed, &names)
+        self.show_formula(input, parsed, names, overlay)
     }
     pub(super) fn resume_calculation(&mut self, task: Calculation) -> Result<Effect> {
         match task {
             Calculation::Advection(choice) => self.apply_advection(choice, false),
-            Calculation::Formula(text, mut parsed) => {
-                let names = Names::new(&self.original, self.config.index_base);
+            Calculation::Formula(text, mut parsed, raw, overlay) => {
+                let names = self.result_names();
+                parsed.map_inputs(&|k| if k >= raw { names.count + (k - raw) } else { k });
                 parsed.resolve(&names)?;
                 ensure!(
                     names.parse(&text)? == parsed,
                     "読込後に変数名の解釈が変わりました。* で積を明示してください"
                 );
-                self.show_formula(&text, &parsed, &names)
+                self.show_formula(&text, parsed, names, overlay)
             }
         }
     }
     pub(super) fn show_formula(
         &mut self,
         input: &str,
-        parsed: &Parsed,
-        names: &Names,
+        parsed: Parsed,
+        mut names: Names,
+        overlay: bool,
     ) -> Result<Effect> {
         ensure!(
             !self.info.fields.is_empty(),
@@ -82,7 +115,30 @@ impl Control {
             .get(self.view.t)
             .copied()
             .or_else(|| self.view.analysis.formula()?.when);
-        let mut spec = Formula::bind(input, parsed, names, &self.original.fields, current)?;
+        let label = parsed.label.clone();
+        if overlay || parsed.tree.fields().iter().any(|&i| i >= names.count) {
+            let (mut build, parsed, info) = self.bind_results(parsed, &mut names, overlay)?;
+            let mut f = Formula::bind(input, &parsed, &names, &info.fields, current)?;
+            let spec = Arc::make_mut(&mut f);
+            spec.period = self.selected_period();
+            spec.level = self.m().levels.get(self.view.z).copied();
+            let id = build.plan.formula(f)?;
+            if overlay {
+                build.view.overlay = Some(id)
+            } else {
+                build.view.var = id;
+            }
+            self.draft_label = label.map(|name| (name, overlay));
+            if overlay && self.editing_formula_layer() {
+                return self.edit_result(build, true);
+            }
+            let effect = self.commit_build(build, overlay);
+            if effect.is_err() {
+                self.draft_label = None
+            }
+            return effect;
+        }
+        let mut spec = Formula::bind(input, &parsed, &names, &self.original.fields, current)?;
         let f = Arc::make_mut(&mut spec);
         f.level = self
             .m()
@@ -97,9 +153,27 @@ impl Control {
                 .iter()
                 .find_map(|&id| self.original.initial_periods.get(id).copied().flatten())
         };
-        self.switch_calculation(Analysis::Formula(spec))
+        let result = self.switch_calculation(Analysis::Formula(spec))?;
+        if let Some(name) = label {
+            self.save_result(&name, self.view.var);
+        }
+        Ok(result)
     }
     pub(super) fn clear_formula(&mut self) -> Result<Effect> {
+        if self.view.analysis.plan().is_some() {
+            let mut v = self.view.clone();
+            v.var = v.analysis.plan().unwrap().origin;
+            v.analysis = Analysis::None;
+            v.overlay = None;
+            v.wind = None;
+            v.transform = Default::default();
+            v.shared.clear();
+            v.levels = None;
+            v.palette = None;
+            v.mode = if v.series { Mode::Lines } else { Mode::Fill };
+            self.draft = v;
+            return self.accept_result(true);
+        }
         ensure!(
             self.view.analysis.formula().is_some(),
             "数式または移流の計算は実行されていません"
@@ -111,7 +185,12 @@ impl Control {
     pub(super) fn selected_period(&self) -> Option<[crate::time::Stamp; 2]> {
         let times = &self.m().times;
         if times.is_empty() {
-            return self.view.analysis.formula()?.period;
+            return self
+                .view
+                .analysis
+                .formula()
+                .and_then(|f| f.period)
+                .or_else(|| self.view.analysis.plan()?.period);
         }
         self.view.time_limits?;
         Some([*times.first()?, *times.last()?])
@@ -121,6 +200,7 @@ impl Control {
         let before = self.m();
         let mut view = View {
             analysis,
+            var: old.original_var(),
             shared: vec![],
             wind: None,
             overlay: None,

@@ -65,6 +65,8 @@ fn cached_months_keep_input_order_and_reject_replaced_files() -> Result<()> {
         files.push(File {
             path,
             names: vec![],
+            group: 0,
+            novel: true,
         });
     }
     let mut old = cached(&files, Some(&cache));
@@ -146,6 +148,176 @@ fn path_aliases_and_unmatched_patterns() -> Result<()> {
     assert_eq!(c.fields[0].read(0, 0)?[0], 7.);
     assert_eq!(c.warnings.len(), 1);
     assert!(c.warnings[0].contains("missing"));
+    Ok(())
+}
+
+#[test]
+fn directory_add_keeps_existing_series_and_opens_the_complete_period() -> Result<()> {
+    let dir = tempdir()?;
+    let descriptor = |month: &str, date: &str, value: f32| -> Result<String> {
+        let path = dir.path().join(format!("q_{month}.ctl"));
+        fs::write(
+            &path,
+            format!(
+                "dset ^q_{month}.dat\nundef -999\noptions little_endian\nxdef 2 linear 100 1\nydef 2 linear 10 1\nzdef 1 levels 850\ntdef 1 linear 00z{date} 1dy\nvars 1\nq 1 99 Specific humidity [kg/kg]\nendvars\n"
+            ),
+        )?;
+        fs::write(path.with_extension("dat"), value.to_le_bytes().repeat(4))?;
+        Ok(path.display().to_string())
+    };
+    let first = descriptor("202001", "1jan2020", 1.)?;
+    let second = descriptor("202002", "1feb2020", 2.)?;
+    fs::write(dir.path().join("notes.txt"), "not data")?;
+    fs::write(dir.path().join("._copy.nc"), "metadata")?;
+    symlink(&second, dir.path().join("alias.ctl"))?;
+    fs::create_dir(dir.path().join("nested"))?;
+    fs::copy(&first, dir.path().join("nested/other.ctl"))?;
+    let directory = dir.path().display().to_string();
+    let original = crate::engine::Engine::open(std::slice::from_ref(&first), false, None)?;
+    let args = extend(&[first], std::slice::from_ref(&directory))?;
+    let expanded = crate::engine::Engine::open(&args, false, None)?;
+    expanded.check_extension(&original.info)?;
+    assert_eq!(expanded.info.fields[0], original.info.fields[0]);
+    let mut catalog = open(&args)?;
+    assert!(catalog.warnings.is_empty(), "{:?}", catalog.warnings);
+    assert_eq!(catalog.fields.len(), 2);
+    assert_eq!(catalog.fields[0].meta.times.len(), 1);
+    assert_eq!(catalog.fields[1].meta.times.len(), 2);
+    assert_eq!(catalog.fields[0].read(0, 0)?[0], 1.);
+    assert_eq!(catalog.fields[1].read(0, 0)?[0], 1.);
+    assert_eq!(catalog.fields[1].read(1, 0)?[0], 2.);
+
+    // 後から別ディレクトリの風を加えても、q の番号・系列属性を保つ。
+    let wind_dir = tempdir()?;
+    let mut previous = expanded;
+    let mut with_wind = args.clone();
+    for name in ["u", "v"] {
+        let ctl = wind_dir.path().join(format!("{name}.ctl"));
+        fs::write(
+            &ctl,
+            format!(
+                "dset ^{name}.dat\nundef -999\noptions little_endian\nxdef 2 linear 100 1\nydef 2 linear 10 1\nzdef 1 levels 850\ntdef 1 linear 00z1jan2020 1dy\nvars 1\n{name} 1 99 Wind [m/s]\nendvars\n"
+            ),
+        )?;
+        fs::write(ctl.with_extension("dat"), 3.0_f32.to_le_bytes().repeat(4))?;
+        with_wind = extend(&with_wind, &[ctl.display().to_string()])?;
+        let next = crate::engine::Engine::open(&with_wind, false, None)?;
+        next.check_extension(&previous.info)?;
+        assert_eq!(next.info.fields[1].name, "q");
+        assert_eq!(next.info.fields[1].variant, next.info.fields[0].variant);
+        assert_eq!(next.info.fields.last().unwrap().name, name);
+        previous = next;
+    }
+    assert_eq!(previous.info.fields[2].name, "u");
+    assert_eq!(previous.info.fields[3].name, "v");
+    assert_eq!(
+        previous.info.fields[2].variant,
+        previous.info.fields[3].variant
+    );
+
+    let args = extend(&args, &[directory])?;
+    let reopened = open(&args)?;
+    assert_eq!(reopened.fields.len(), 2);
+    assert_eq!(reopened.fields[1].meta.times.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn directory_selection_recognizes_data_without_opening_grads_binaries() -> Result<()> {
+    let dir = tempdir()?;
+    for (name, data) in [
+        ("a.NC", &b"CDF"[..]),
+        ("b.ctl", &b"dset ^b.dat"[..]),
+        ("b.dat", &b"\x00\x01\x02\x03"[..]),
+        ("c.GRB2", &b"GRIB"[..]),
+        ("d", &b"CDF\x01"[..]),
+        ("e.other", &b"prefix GRIB"[..]),
+        ("f.txt", &b"notes"[..]),
+        ("._a.nc", &b"metadata"[..]),
+    ] {
+        fs::write(dir.path().join(name), data)?;
+    }
+    let files = directory::files(dir.path(), &|| Ok(()))?;
+    let names: Vec<_> = files
+        .iter()
+        .map(|(p, _)| p.file_name().unwrap().to_str().unwrap())
+        .collect();
+    assert_eq!(names, ["a.NC", "b.ctl", "c.GRB2", "d", "e.other"]);
+    assert!(directory::files(dir.path(), &|| anyhow::bail!("cancelled")).is_err());
+    Ok(())
+}
+
+#[test]
+fn directory_membership_is_stable_for_rebuild_and_extension() -> Result<()> {
+    use crate::{
+        engine::{Engine, ReadOptions},
+        resample::{Interval, Method, Resample},
+        view::View,
+    };
+
+    let dir = tempdir()?;
+    let q = dir.path().join("q");
+    fs::create_dir(&q)?;
+    fs::copy("tests/data/temp_6h.nc", q.join("input.nc"))?;
+    let args = vec![q.display().to_string()];
+    let options = ReadOptions::default();
+    let check = || Ok(());
+    let mut original = Engine::open_checked(&args, false, options.clone(), &check)?;
+    let revision = original.info.revision;
+    let output = q.join("saved.nc");
+    fs::copy("tests/data/temp_6h.nc", &output)?;
+
+    // 解析条件を変えた再構築でも、後から保存した結果は入力に入らない。
+    let view = View {
+        resample: Some(Resample {
+            interval: Interval::Seconds(86_400),
+            method: Method::Mean,
+        }),
+        ..Default::default()
+    };
+    original.prepare(&view)?;
+    assert_eq!(original.info.revision, revision);
+    assert!(
+        original
+            .stores
+            .iter()
+            .flat_map(|s| &s.paths)
+            .all(|p| p != &output)
+    );
+
+    let added = dir.path().join("rain");
+    fs::create_dir(&added)?;
+    fs::copy("tests/data/rain_30m.nc", added.join("rain.nc"))?;
+    let next_args = extend(&args, &[added.display().to_string()])?;
+    let next = Engine::open_checked(
+        &next_args,
+        false,
+        ReadOptions {
+            directories: options.directories.fork(),
+            ..Default::default()
+        },
+        &check,
+    )?;
+    let old = Engine::open_checked(&args, false, options.clone(), &check)?;
+    next.check_extension(&old.info)?;
+    assert!(
+        next.stores
+            .iter()
+            .flat_map(|s| &s.paths)
+            .all(|p| p != &output)
+    );
+
+    // 明示的な新規入力は、その時点のディレクトリを走査する。
+    let fresh = Engine::open_checked(&args, false, ReadOptions::default(), &check)?;
+    assert!(
+        fresh
+            .stores
+            .iter()
+            .flat_map(|s| &s.paths)
+            .any(|p| p == &output)
+    );
+    fs::remove_file(q.join("input.nc"))?;
+    assert!(Engine::open_checked(&args, false, options, &check).is_err());
     Ok(())
 }
 

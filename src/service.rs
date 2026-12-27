@@ -240,9 +240,10 @@ pub fn serve(server: Server, args: Option<Vec<String>>, remote: bool, login: boo
     let work = thread::spawn(move || {
         crate::runtime::interactive(false);
         let result = || -> Result<()> {
-            let open = |args: &[String], id| {
+            let open = |args: &[String], id, directories: crate::catalog::DirectorySnapshot| {
                 let input = crate::engine::ReadOptions {
                     cache: config::cache_dir(),
+                    directories,
                     generation: Some(latest.clone()),
                     ..Default::default()
                 };
@@ -252,7 +253,8 @@ pub fn serve(server: Server, args: Option<Vec<String>>, remote: bool, login: boo
                 })
             };
             let mut args = arguments;
-            let mut engine = open(&args, 0)?;
+            let mut directories = crate::catalog::DirectorySnapshot::default();
+            let mut engine = open(&args, 0, directories.clone())?;
             engine.activate(&attached);
             let mut info = Arc::new(engine.info.clone());
             reply.send(Reply::Ready(info.clone(), cache))?;
@@ -336,21 +338,27 @@ pub fn serve(server: Server, args: Option<Vec<String>>, remote: bool, login: boo
                             } else {
                                 inputs
                             };
+                            let next_directories = if extending {
+                                directories.fork()
+                            } else {
+                                Default::default()
+                            };
                             engine.flush()?;
-                            let next = open(&next_args, i)?;
+                            let next = open(&next_args, i, next_directories.clone())?;
                             if extending {
                                 next.check_extension(&info)?;
                             }
-                            Ok((next_args, next))
+                            Ok((next_args, next_directories, next))
                         })();
                         if latest.load(Ordering::Acquire) != i {
                             reply.send(Reply::Error(i, "中止しました".into()))?;
-                        } else if let Ok((next_args, mut next)) = attempt {
+                        } else if let Ok((next_args, next_directories, mut next)) = attempt {
                             if extending {
                                 next.reuse_cloud_planes(&mut engine);
                             }
                             next.activate(&attached);
                             args = next_args;
+                            directories = next_directories;
                             engine = next;
                             last_plot = None;
                             warned = false;
@@ -382,7 +390,7 @@ pub fn serve(server: Server, args: Option<Vec<String>>, remote: bool, login: boo
                         }
                         let next = (|| -> Result<Engine> {
                             engine.flush()?;
-                            let fresh = open(&args, i)?;
+                            let fresh = open(&args, i, directories.clone())?;
                             ensure!(
                                 crate::preset::input_key(&fresh.info)? == key,
                                 "{}",
@@ -444,7 +452,7 @@ pub fn serve(server: Server, args: Option<Vec<String>>, remote: bool, login: boo
                     Ok(())
                 };
                 let source = !pre
-                    && view.analysis.formula().is_none()
+                    && !view.analysis.projected()
                     && plot.is_none()
                     && view.layers().iter().any(|&i| {
                         info.fields
@@ -489,7 +497,7 @@ pub fn serve(server: Server, args: Option<Vec<String>>, remote: bool, login: boo
                             });
                             let job = Plot {
                                 id,
-                                info: if f.view.analysis.formula().is_some() {
+                                info: if f.view.analysis.projected() {
                                     Arc::new(engine.info.clone())
                                 } else {
                                     info.clone()

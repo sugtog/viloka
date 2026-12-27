@@ -16,6 +16,7 @@ pub(super) struct Formula {
     input: Input,
     items: Vec<FormulaItem>,
     run: String,
+    overlay: bool,
 }
 
 impl Formula {
@@ -76,6 +77,7 @@ impl Panel {
         input: &str,
         items: Vec<FormulaItem>,
         run: &str,
+        overlay: bool,
     ) -> Self {
         let mut panel = Self::list(Menu::Formula, title, vec![]);
         let mut input = Input::preset(input.to_owned());
@@ -84,14 +86,28 @@ impl Panel {
             input,
             items,
             run: run.into(),
+            overlay,
         }));
         panel
     }
 
+    pub(in crate::app) fn formula_overlay(&self) -> bool {
+        self.formula.as_ref().is_some_and(|formula| formula.overlay)
+    }
+
     pub(in crate::app) fn restore_formula(&mut self, previous: Panel, selected: usize) {
         if let (Some(old), Some(new)) = (previous.formula, &mut self.formula) {
+            self.title = previous.title;
             new.input = old.input;
-            self.selected = selected.min(new.len().saturating_sub(1));
+            new.run = old.run;
+            new.overlay = old.overlay;
+            // 入力済みの結果グループが先頭にあっても、新しい元変数を選ぶ。
+            let first = new
+                .items
+                .iter()
+                .position(|item| item.detail.starts_with('@'))
+                .unwrap_or(0);
+            self.selected = (first + selected).min(new.len().saturating_sub(1));
         }
     }
     pub(super) fn formula_click(&mut self, index: usize) -> Option<Operation> {
@@ -175,7 +191,7 @@ mod tests {
             back,
         })
         .into();
-        Panel::formula("Formula", "温度 + ", items, "Run")
+        Panel::formula("Formula", "温度 + ", items, "Run", false)
     }
 
     #[test]

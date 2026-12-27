@@ -422,6 +422,12 @@ impl Control {
         filters.apply_command(args)?;
         let changed = filters != self.view.filters;
         if changed {
+            if self.has_unstaged_analysis() && !self.view.filters.active() {
+                let mut build = self.capture(&self.view)?;
+                build.view.filters = filters;
+                build.view.levels = None;
+                return self.commit_build(build, true);
+            }
             let mut view = self.view.clone();
             view.filters = filters;
             // Manual colour levels describe the unfiltered values.

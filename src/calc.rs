@@ -8,8 +8,11 @@ mod coords;
 mod eval;
 mod latex;
 mod parser;
+mod plan;
+pub use plan::Plan;
 mod quantity;
 pub(crate) use quantity::MESSAGES as QUANTITY_MESSAGES;
+pub(crate) use quantity::{pressure_integral_unit, vector_gradient_unit};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Expr {
@@ -150,6 +153,13 @@ impl Names {
             .or_insert(value);
     }
 
+    pub(crate) fn available(&self, name: &str) -> bool {
+        parser::identifier(name)
+            && !self.entries.contains_key(name)
+            && constants::get(name).is_none()
+            && !parser::callable(name)
+    }
+
     pub(crate) fn parse(&self, input: &str) -> Result<Parsed> {
         ensure!(
             !input.chars().any(char::is_control),
@@ -185,7 +195,7 @@ impl Expr {
         }
     }
 
-    fn fields(&self) -> Vec<usize> {
+    pub(crate) fn fields(&self) -> Vec<usize> {
         let mut ids = vec![];
         self.visit(&mut |node| {
             if let Self::Field(i) = node
@@ -224,7 +234,12 @@ impl Expr {
                     .unwrap_or(name)
                     .to_string(),
             ),
-            Self::Field(i) => (5, fields[*i].name.clone()),
+            Self::Field(i) => {
+                let name = &fields[*i].name;
+                // 先行する数式の自動名も、積などの中では一つの量として表示する。
+                let expression = name.contains(['+', '-', '*', '/', '^']);
+                (if expression { 0 } else { 5 }, name.clone())
+            }
             Self::Pending(s) => (5, s.clone()),
             Self::Unary(Unary::Neg, x) => (3, format!("-{}", x.format(fields, 3))),
             Self::Unary(op, x) => (
@@ -277,7 +292,7 @@ impl Expr {
             Self::Field(i) => match a {
                 Axis::Time => !fields[*i].times.is_empty(),
                 Axis::Z => !fields[*i].levels.is_empty(),
-                _ => true,
+                Axis::Lon | Axis::Lat => !fields[*i].reduced_xy[a as usize],
             },
             Self::Unary(_, e) | Self::Diff(_, e) => e.depends(a, fields),
             Self::Integral(c, _, _, e) => c.axis() != a && e.depends(a, fields),
@@ -357,10 +372,15 @@ impl Formula {
                 _ => None,
             })
             .collect();
-        let title = parsed
-            .label
-            .clone()
-            .unwrap_or_else(|| parsed.tree.display(fields));
+        let title = parsed.label.clone().unwrap_or_else(|| {
+            let expanded = parsed.tree.display(fields);
+            // 結果を繰り返し参照したとき、過去の式をタイトルに展開し続けない。
+            if expanded.len() > 256 {
+                text.trim().to_owned()
+            } else {
+                expanded
+            }
+        });
         let mut gradient = false;
         parsed
             .tree
@@ -497,7 +517,7 @@ impl Formula {
         if let Some(period) = self.period {
             tree.bind_times(m, period, self.base)?;
         }
-        let unit = quantity::infer(&tree, fields, m)?;
+        let (unit, temperature_difference) = quantity::infer_with_difference(&tree, fields, m)?;
         let current = self
             .when
             .and_then(|t| m.times.binary_search(&t).ok())
@@ -515,7 +535,18 @@ impl Formula {
         }
         result.long_name.clear();
         result.standard_name.clear();
+        result.water_column = match &tree {
+            Expr::Field(id) => fields[*id].water_column,
+            Expr::Integral(Coord::Level, _, _, x)
+                if matches!(crate::units::canonical(&m.z_unit), Some("Pa" | "hPa")) =>
+            {
+                matches!(**x,Expr::Field(id) if crate::units::specific(&fields[id]))
+            }
+            _ => false,
+        };
+        result.temperature_difference = (unit == "K").then_some(temperature_difference);
         result.units = unit;
+        result.reduced_xy = [Axis::Lon, Axis::Lat].map(|a| !tree.depends(a, fields));
         if !tree.depends(Axis::Z, fields) {
             result.levels.clear();
             result.bounds_z.clear();
@@ -574,5 +605,83 @@ impl Parsed {
             Ok(())
         }
         visit(&mut self.tree, names)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::view::{Frame, Layer};
+
+    fn formula(text: &str, fields: &[Meta]) -> Result<Arc<Formula>> {
+        let names = Names {
+            entries: fields
+                .iter()
+                .enumerate()
+                .map(|(i, m)| (m.name.clone(), Symbol::Field(i)))
+                .chain([("ans".into(), Symbol::Field(fields.len() - 1))])
+                .collect(),
+            count: fields.len(),
+            base: 1,
+        };
+        Formula::bind(text, &names.parse(text)?, &names, fields, None)
+    }
+
+    #[test]
+    fn chained_temperature_difference_and_titles() -> Result<()> {
+        let temperature = |name: &str| Meta {
+            name: name.into(),
+            units: "degC".into(),
+            lon: vec![0., 1.],
+            lat: vec![0., 1.],
+            ..Default::default()
+        };
+        let mut fields = vec![temperature("t"), temperature("r")];
+        let (_, difference, meta) = formula("t - r", &fields)?.plan(&fields)?;
+        let values = difference.read(
+            0,
+            0,
+            &mut |i, _, _| Ok(vec![if i == 0 { 13. } else { 11. }; 4].into()),
+            &mut || Ok(()),
+        )?;
+        assert!(crate::color::anomaly(&meta));
+        fields.push(meta);
+        let scaled = formula("2*ans", &fields)?;
+        assert_eq!(scaled.title, "2 * (t - r)");
+        let (_, scaled, meta) = scaled.plan(&fields)?;
+        let values = scaled.read(0, 0, &mut |_, _, _| Ok(values.clone()), &mut || Ok(()))?;
+        assert_eq!(values.as_ref(), &[4.; 4]);
+
+        let mut frame = Frame::default();
+        frame.view.transform.unit = Some("C".into());
+        frame.layers.push(Layer {
+            values,
+            ..Default::default()
+        });
+        crate::units::apply(std::slice::from_ref(&meta), &mut frame)?;
+        assert_eq!(frame.layers[0].values.as_ref(), &[4.; 4]);
+
+        // 偏差変数を含む式でも、絶対温度に足した結果は絶対温度。
+        fields[2].name = "t_anomaly".into();
+        let (_, _, meta) = formula("t + ans", &fields)?.plan(&fields)?;
+        assert!(!crate::color::anomaly(&meta));
+        frame.layers[0].values = vec![300.; 4].into();
+        crate::units::apply(std::slice::from_ref(&meta), &mut frame)?;
+        assert!((frame.layers[0].values[0] - 26.85).abs() < 1e-5);
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_results_keep_titles_bounded() -> Result<()> {
+        let mut fields = vec![Meta {
+            name: "t".into(),
+            ..Default::default()
+        }];
+        for _ in 0..30 {
+            let title = formula("ans+ans", &fields)?.title.clone();
+            assert!(title.len() <= 256);
+            fields[0].name = title;
+        }
+        Ok(())
     }
 }

@@ -152,7 +152,7 @@ pub fn display(raw: &str) -> String {
     result
 }
 
-fn specific(m: &Meta) -> bool {
+pub(crate) fn specific(m: &Meta) -> bool {
     let standard = m.standard_name.trim();
     if !matches!(standard, "" | "unknown" | "undefined") {
         return standard.eq_ignore_ascii_case("specific_humidity")
@@ -247,6 +247,9 @@ fn alternatives(source: &str) -> &'static [&'static str] {
 }
 
 fn unit_alternatives(m: &Meta, from: &str) -> &'static [&'static str] {
+    if m.water_column && from == "kg/m²" {
+        return &["kg/m²", "mm"];
+    }
     match geopotential_kind(m) {
         Some(GeopotentialKind::Potential) => &["m²/s²", "m"],
         Some(GeopotentialKind::Height) => &["m", "m²/s²"],

@@ -20,7 +20,7 @@ fn ident_part(c: char) -> bool {
     c == '_' || c.is_alphanumeric()
 }
 
-fn identifier(s: &str) -> bool {
+pub(super) fn identifier(s: &str) -> bool {
     s.chars().next().is_some_and(ident_start) && s.chars().all(ident_part)
 }
 
@@ -148,7 +148,7 @@ fn derivative(name: &str) -> Option<Coord> {
     })
 }
 
-fn callable(name: &str) -> bool {
+pub(super) fn callable(name: &str) -> bool {
     function(name).is_some() || derivative(name).is_some() || matches!(name, "diff" | "integral")
 }
 

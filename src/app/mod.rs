@@ -22,6 +22,7 @@ mod options;
 mod panel;
 mod progress;
 mod resample;
+mod results;
 mod save;
 pub(crate) use save::DATA_MESSAGES;
 mod section;
@@ -884,9 +885,10 @@ impl App {
             }
             Effect::FindWind => {
                 self.dir_id += 1;
-                self.client
-                    .tx
-                    .send(Request::WindSources(self.dir_id, self.c.view.var))?;
+                self.client.tx.send(Request::WindSources(
+                    self.dir_id,
+                    self.c.view.original_var(),
+                ))?;
             }
             Effect::Switch(args) => {
                 self.start_task(extra::Task::Open, Request::Open(self.id + 1, args))?

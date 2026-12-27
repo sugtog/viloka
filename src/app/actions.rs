@@ -28,6 +28,17 @@ impl Control {
         if name == "calc" && !rest.is_empty() {
             return self.formula_command(rest);
         }
+        if name == "overlay" && (rest == "calc" || rest.starts_with("calc ")) {
+            let formula = rest[4..].trim();
+            return if formula.is_empty() {
+                self.perform(Operation::ContourFormula)
+            } else {
+                self.formula_for(formula, true)
+            };
+        }
+        if matches!(name, "main" | "vars" | "overlay") && self.named_result(rest) {
+            return self.use_result(rest, name == "overlay");
+        }
         if name == "advection" && !rest.is_empty() {
             return self.advection_command(rest);
         }

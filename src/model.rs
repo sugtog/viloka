@@ -14,6 +14,15 @@ pub struct Meta {
     pub long_name: String,
     pub standard_name: String,
     pub units: String,
+    /// 計算した温度が差分かどうか。入力変数では名前と属性から判定する。
+    #[serde(skip)]
+    pub(crate) temperature_difference: Option<bool>,
+    /// 水平集約後は同じ格子に値を展開するが、失われた軸で再度微分・積分しない。
+    #[serde(skip)]
+    pub(crate) reduced_xy: [bool; 2],
+    /// 比湿の気圧積分に限り、水の厚さ mm への表示換算も選べる。
+    #[serde(skip)]
+    pub(crate) water_column: bool,
     /// メンバー、初期値、面種別など、別々に扱う系列を識別する。
     pub variant: String,
     pub lon: Vec<f64>,

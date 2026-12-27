@@ -293,6 +293,18 @@ impl View {
             crate::color::classify(a) == kind && crate::catalog::vertical_pair(a, b)
         })
     }
+    pub(crate) fn vectors_match(&self, a: &Meta, b: &Meta) -> bool {
+        self.wind_pair(a, b)
+            || self.map()
+                && self.wind.is_some_and(|[u, v]| {
+                    u != v
+                        && self
+                            .analysis
+                            .plan()
+                            .is_some_and(|p| p.derived(u) && p.derived(v))
+                        && crate::analysis::stage::same_components(a, b)
+                })
+    }
     pub fn pick(&self, axis: Axis) -> Pick {
         self.picks[axis as usize].unwrap_or(Pick::Point(match axis {
             Axis::Time => self.t,
@@ -688,6 +700,9 @@ mod description_fields {
                 long_name: self.long_name,
                 standard_name: self.standard_name,
                 units: self.units,
+                temperature_difference: None,
+                reduced_xy: [false; 2],
+                water_column: false,
                 variant: self.variant,
                 lon: self.lon,
                 lat: self.lat,
