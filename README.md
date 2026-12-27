@@ -2,28 +2,30 @@
 
 [日本語](README.ja.md)
 
-**Viloka** (pronounced *vee-LOH-kah*) is a fast, lightweight NetCDF and GRIB viewer for macOS and Linux. Use it for a **quick look at gridded weather, climate and ocean data** in your own files, including GrADS binary grids.
+**Viloka** (pronounced *vee-LOH-kah*) is a fast, lightweight NetCDF and GRIB viewer for macOS and Linux. It gives you a quick look at gridded weather, climate and ocean data, including GrADS binary grids, before you start a more detailed analysis.
 
-A temperature map shows where it's warm. To see where it's unusually warm for the time of year, open a record covering the reference period and type `anomaly`. You can also filter a time series, plot a horizontal gradient or calculate moisture advection. Check these fields in the same window before deciding what to analyze in depth.
+**Open files on a remote server over SSH and view the plots on your own computer.** The server reads the files, runs the calculations and sends the data needed for the plot. You can use the GUI, keyboard shortcuts and Unix-style commands in the same session, without copying the files first or setting up X11 forwarding.
 
-Open files locally or **over SSH**. The server reads remote files, runs the calculations and sends plotting data to your laptop. Use the GUI, keyboard shortcuts and Unix-style commands without copying the dataset first or setting up X11 forwarding.
+**Viloka can calculate and plot quantities that aren't stored in your files.** For example, to see where it's warmer than usual for the time of year, open a temperature record that covers the reference period and enter `anomaly`. Viloka subtracts the climatological mean at each grid point and maps the temperature anomaly. You can also filter a time series, map a horizontal gradient or calculate moisture advection in the same window.
 
-**No files of your own?** [Try ERA5 directly from Google Cloud](#try-viloka-without-local-data). The demo shows another workflow using daily ERA5 files on an SSH server. Loading and calculation times are shortened.
+[Install](#install-viloka-on-macos-or-linux) · [SSH](#open-remote-files-over-ssh) · [Data sources](#open-netcdf-grib-and-grads-files) · [Plots](#plot-maps-cross-sections-and-time-series) · [Calculations](#calculate-climatologies-anomalies-and-other-fields) · [Save data](#save-calculated-data) · [Commands and shortcuts](#commands-and-shortcuts)
 
-[Install](#install-viloka-on-macos-or-linux) · [SSH](#open-remote-files-over-ssh) · [Data sources](#open-netcdf-grib-and-grads-files) · [Plot examples](#maps-vertical-cross-sections-and-time-series) · [Calculations](#climatology-anomalies-and-other-calculations) · [Save data](#save-calculated-data) · [Commands and shortcuts](#commands-and-shortcuts)
+**No local files?** [Try public ERA5 data directly from Google Cloud](#try-a-public-era5-example).
+
+The demo shows an **example session** with daily ERA5 files on an SSH server. Loading and calculation times have been shortened.
 
 ![Open daily ERA5 files over SSH, overlay wind on specific humidity, plot a vertical integral and anomalies, then switch from the map to a Hovmöller diagram, filter it, save it and inspect a time series.](assets/demo/en.gif)
 
 ## Features
 
 - **Choose any two available axes.** Combine longitude, latitude, time and vertical level to draw a map, a vertical cross section or a Hovmöller diagram. Drag to zoom, or Shift-click a point on the map for its time series.
-- **Calculate a field in one step.** Use `gradient mag` to locate sharp temperature contrasts. With matching winds loaded, `advection horizontal u v` maps horizontal advection of the selected field. For specific humidity, `integral lev 1000..500` maps the water vapor content of the 1000–500 hPa layer in kg m⁻². You can combine variables from separate files without saving intermediate results.
-- **Switch between mouse and keyboard.** To plot a departure from climatology, choose **Analysis → Anomaly**, press **Ctrl+A** or type `anomaly`. Enter commands in the plot window or at the terminal's `vl>` prompt.
-- **Control the color scale.** Viloka chooses a colormap for the variable and sets the range and interval from the data. Anomalies use a diverging scale centered on zero. Change the palette, set your own limits and interval, or let the scale follow the region as you zoom.
+- **Calculate a field in one step.** For example, select specific humidity and enter `integral lev 1000..500` to see the water vapor mass per unit area in the 1000–500 hPa layer (kg m⁻²). With matching winds, `advection horizontal u v` shows how the wind transports moisture. The variables can come from separate files.
+- **Switch between the GUI and commands.** For example, to plot an anomaly, choose **Analysis → Anomaly**, press **Ctrl+A** or type `anomaly`. Enter commands in the plot window or at the terminal's `vl>` prompt.
+- **Let Viloka choose the colors or set them yourself.** Viloka picks a colormap for the variable and sets the range and interval from the data. Anomalies use a diverging scale centered on zero. You can change the palette, limits and interval, or let the scale follow the region as you zoom.
 
-### Viloka, Panoply, Ncview or GrADS?
+### Viloka, GrADS, Panoply or Ncview?
 
-Viloka is especially useful for checking a derived field on a remote server. GrADS stands out for scripted analyses, Panoply for map projections and remote catalogs, and Ncview for stepping through NetCDF files in X11.
+Viloka is particularly useful when you want to check a derived field on a remote server. GrADS offers a scripting language for repeatable analyses. Panoply has a wide range of map projections and access to remote catalogs. Ncview lets you step through NetCDF files in X11.
 
 **◎** a particular strength · **○** supported · **△** limited · **—** no equivalent feature identified in the linked documentation
 
@@ -41,41 +43,49 @@ Viloka is especially useful for checking a derived field on a remote server. GrA
 | Built-in SSH display without X11 forwarding | ◎ | — | — | — |
 | Direct access to public ERA5 on Google Cloud | ◎ | — | — | — |
 
-These qualitative ratings reflect common workflows. Viloka supports command chains and batch export. GrADS has a scripting language with loops and conditionals. Panoply can combine two arrays to show a difference, an average or a [vector plot](https://help.marine.copernicus.eu/en/articles/5425471-how-to-explore-copernicus-marine-products-with-panoply).
+These ratings describe typical workflows. For example, Viloka can chain commands and export a batch of plots, while GrADS scripts can include loops and conditionals. Panoply can combine two arrays to show a difference, an average or a [vector plot](https://help.marine.copernicus.eu/en/articles/5425471-how-to-explore-copernicus-marine-products-with-panoply).
 
 ## Install Viloka on macOS or Linux
 
-Run this line in a terminal on **macOS (Apple silicon)** or **Linux (x86-64, glibc 2.28 or later)**. For SSH, install Viloka on your laptop and on each data server.
+For SSH use, install Viloka on your computer and on each data server. Run this command in a terminal on each **macOS (Apple silicon)** or **Linux (x86-64, glibc 2.28 or later)** system.
 
 ```sh
 curl -fsSL https://github.com/sugtog/viloka/releases/latest/download/get.sh | sh
 ```
 
-The installer selects the build, installs `~/.local/bin/vl` and adds the directory to your shell's search path. It needs no administrator privileges and stops if another program already uses `vl` on your path or at the install location.
+The installer chooses the build for your system, installs `~/.local/bin/vl` and adds its directory to your shell's search path. It needs no administrator privileges and stops if another program uses `vl` on your path or at the install location. **Open a new terminal or reconnect over SSH** for the path change to take effect.
 
-Viloka requires Cairo and FreeType to start. The machine reading the files also needs netCDF-C for NetCDF or ecCodes for GRIB. To export NetCDF, the machine writing the file needs netCDF-C with NetCDF-4 support. The installer does not include these libraries.
+Viloka needs Cairo and FreeType to start. The machine reading the files also needs netCDF-C for NetCDF or ecCodes for GRIB. The machine writing a NetCDF file needs netCDF-C with NetCDF-4 support. The installer does not include these libraries.
 
-**Open a new terminal or reconnect over SSH** to use `vl`. To open a local file, run `vl t.nc`.
+Viloka and the installer use your locale to choose a language. They check `LC_ALL`, `LC_MESSAGES` and `LANG` in that order. If the first nonempty value identifies a Japanese locale, they use Japanese. Otherwise they use English, including when the locale is unset or unrecognized. In Viloka, `language ja` and `language en` override the locale.
 
-The installer and Viloka check `LC_ALL`, `LC_MESSAGES` and `LANG` in that order. They use Japanese if the first nonempty value identifies a Japanese locale. They use English otherwise, including when the locale is unset or unrecognized. In Viloka, `language ja` and `language en` override this choice.
+### Try a public ERA5 example
 
-### Try Viloka without local data
-
-Run this in a terminal with an internet connection to plot air temperature from the public [ARCO-ERA5 dataset](https://github.com/google-research/arco-era5) on Google Cloud. No local data file, dataset registration or Google Cloud account is required.
+This example maps air temperature and its horizontal gradient using [ARCO-ERA5](https://github.com/google-research/arco-era5) on Google Cloud. You need an internet connection, but no local data file, dataset registration or Google Cloud account. Run this command in a terminal.
 
 ```sh
 vl -g era5 t
 ```
 
-Once the map appears, enter `lev 850` in the window to view the 850 hPa level. Then enter `gradient mag` to map the magnitude of the horizontal temperature gradient in K m⁻¹. Use `analysis off` to return to temperature.
+When the temperature map appears, enter this line in the plot window or at the terminal's `vl>` prompt. It selects 850 hPa and maps the magnitude of the horizontal temperature gradient in K m⁻¹.
+
+```text
+lev 850; gradient mag
+```
+
+A semicolon (`;`) separates Viloka commands on the same line. Use `analysis off` to return to the temperature map.
 
 ## Open remote files over SSH
 
-Choose either workflow below. Replace `lab` with your SSH host or alias and the example paths with your files. The examples use ERA5, but the same commands work with other datasets on supported grids. Use the variable names in your files.
+You can open remote files from your laptop or run Viloka after logging in to the server. Both methods work with any supported dataset.
+
+The examples below use ERA5 files. Replace `lab` with your SSH host or alias and use the paths and variable names from your files on the server.
 
 ### Open a server file from your laptop
 
-Run `vl lab:/data/era5/q.nc` on your laptop to open a remote NetCDF file in a local window. This works without `vl setup` or a background display service. For the wind example below, open all three files together.
+Start Viloka on your laptop to open server files without running `vl setup` or starting a display service. A single file needs just one remote path, for example `vl lab:/data/era5/q.nc`.
+
+For the wind overlay example, open the three files together from your laptop.
 
 ```sh
 vl lab:/data/era5/q.nc lab:/data/era5/u.nc lab:/data/era5/v.nc
@@ -83,60 +93,77 @@ vl lab:/data/era5/q.nc lab:/data/era5/u.nc lab:/data/era5/v.nc
 
 ### Start Viloka after logging in with SSH
 
-For automatic display, run `vl setup` **on your laptop** once per server, then log in. Setup starts a local display service and adds a host-specific entry to `~/.ssh/config`.
+Use automatic display if you prefer to work in a shell on the server. Run `vl setup` once per server **on your laptop**. It starts a local display service and adds a host entry to `~/.ssh/config`.
+
+In this example, run both lines on your laptop the first time you connect to `lab`. After that, only the second line is needed.
 
 ```sh
 vl setup lab
 ssh lab
 ```
 
-**On the server**, open the same three files.
+After you log in, start Viloka **on the server**. This example opens the same three files.
 
 ```sh
 cd /data/era5
 vl q.nc u.nc v.nc
 ```
 
-### Overlay wind on a humidity map
+### Overlay wind on a humidity map (example)
 
-Both workflows above open specific humidity (`q`) and the eastward and northward wind components (`u`, `v`) on pressure levels. Keep the connection open. Type commands in the plot window or at the `vl>` prompt and press **Enter**.
+This example works with either SSH method. It uses pressure-level fields of specific humidity (`q`), eastward wind (`u`) and northward wind (`v`). Keep the SSH connection open.
 
-1. Select `q` in the window, then type `wind u v` to overlay wind vectors.
-2. Type `lev 850` to select 850 hPa. Press **→** to step forward in time.
-3. Drag over a region to zoom in. Enter `save map.png` to save the result. The default destination is your laptop.
-4. Press **q** on an empty line to return to the shell.
+Select `q` in **Variables & layers**. In the plot window, enter this line and press **Enter** to overlay wind vectors at 850 hPa.
+
+```text
+wind u v; lev 850
+```
+
+Press **→** to advance one time step and drag to zoom in. To save the map, enter the following command in the plot window. By default, Viloka saves the image on your laptop.
+
+```text
+save map.png
+```
+
+Press **q** on an empty input line to return to the shell.
 
 ### SSH options
 
-- **Files and output.** `add` browses the server from the directory where you started Viloka. `!pwd` and other shell commands run on the server. `save destination` switches the output location between laptop and server.
-- **Already logged in.** If Viloka is waiting for a display, leave it running. In another terminal on your laptop, run `vl attach lab` or `vl attach lab ID` using the displayed session ID.
+- **Files and output.** The `add` file browser starts in Viloka's working directory on the server. Shell commands also run there. For example, `!pwd` prints the server directory. Use `save destination` to switch between your computer and the server.
+- **Attach to a waiting session.** If Viloka is waiting for a display, leave it running. In another terminal on your laptop, connect to that session. For example, use `vl attach lab` or `vl attach lab ID`, replacing `ID` with the displayed session ID.
 - **Jump hosts.** Use the final server's alias with `ProxyJump`. Only the two endpoints need Viloka.
-- **Automatic display.** This requires launchd on macOS or a systemd user service on Linux, an OpenSSH client with `Match sessiontype` and a server that allows Unix socket forwarding. If unavailable, open the file directly from your laptop.
-- **Manage setup.** Run `vl setup lab --remove` on the laptop to remove the entry. Add `--dry-run` to either setup command to preview changes.
+- **Automatic display requirements.** Your computer needs launchd on macOS or a systemd user service on Linux. The SSH client must support `Match sessiontype`, and the server must allow Unix socket forwarding. If these are unavailable, open the files directly from your laptop.
+- **Remove a host entry.** To remove the display setup for one server, use its alias on your laptop, for example `vl setup lab --remove`.
 
 ## Open NetCDF, GRIB and GrADS files
 
-Viloka reads NetCDF files, GRIB1 and GRIB2 messages, and GrADS grid files (open the `.ctl` descriptor for the binary data). Longitude and latitude must each be one-dimensional. GRIB input supports regular latitude–longitude and regular Gaussian grids. Projected and curvilinear input grids are unsupported.
+Viloka reads NetCDF, GRIB1, GRIB2 and GrADS binary grids. For GrADS, open the `.ctl` file that describes the binary data. Longitude and latitude must each be one-dimensional. GRIB input supports regular latitude–longitude and regular Gaussian grids. Viloka cannot open projected or curvilinear input grids.
 
-| Source | Run in the shell |
+In these shell examples, `-d` opens a dataset registered in your configuration and `-g` selects the built-in Google Cloud source.
+
+| Source | Example shell commands |
 |---|---|
 | Local files | `vl t.nc`, `vl forecast.grib2` or `vl run.ctl` |
-| Several files matching a pattern | `vl 'era5_{q,u,v}_*.nc'` |
-| Dataset registered in `~/.config/viloka/data.toml` | `vl -d era5` to choose fields, or `vl -d q,u,v era5` |
-| Public ERA5 pressure-level data on Google Cloud | `vl -g era5` for the latest 24 finalized hours, or `vl -g era5 t 2022-12-31T00:00Z..2023-01-01T00:00Z` |
-| Dataset or cloud access through a server | `vl lab: -d q,u,v era5` or `vl lab: -g era5 t 2022-12-31T00:00Z` |
+| Files matching a pattern | `vl 'era5_{q,u,v}_*.nc'` |
+| Dataset in `~/.config/viloka/data.toml` | `vl -d era5` to choose fields, or `vl -d q,u,v era5` to name them at launch |
+| Public ERA5 on Google Cloud | `vl -g era5` for the latest 24 finalized hours, or `vl -g era5 t 2022-12-31T00:00Z..2023-01-01T00:00Z` for a specific interval |
+| Registered dataset or cloud data through a server | `vl lab: -d q,u,v era5` or `vl lab: -g era5 t 2022-12-31T00:00Z` |
+
+If **Variables & layers** opens, choose the combination to plot and press **Enter**.
+
+For a list of launch options, use `vl --help` (`vl -h`, `vl help`). The `vl --version` command prints the installed version.
 
 ### Choose variables and times in public ERA5
 
-The built-in Google Cloud source is specific to ERA5. Run `vl -g era5` to choose from 11 hourly variables on 37 pressure levels at 0.25° resolution, or `vl -g era5 q,u,v` to open specific humidity and wind. Viloka fetches the data it needs as you explore.
+The built-in Google Cloud source provides hourly ERA5 data on 37 pressure levels at 0.25° resolution. Use `vl -g era5` to choose from 11 variables. For example, `vl -g era5 q,u,v` opens specific humidity and both horizontal wind components. Viloka fetches the data it needs as you explore.
 
-Use `final` for the finalized record or `all` to include provisional data. You can also name fields with `--vars` (or `--var`, `--field`) and specify `--time TIME` or `--range START END`.
+You can choose how much of the record to open. Use `final` for all finalized data or `all` to include provisional data. You can also name fields with `--vars` (or `--var`, `--field`) and specify `--time TIME` or `--range START END`.
 
-Run `vl --help` (`vl -h`, `vl help`) for launch options or `vl --version` for the installed version.
+### Register files and set the starting period
 
-### Register files and set the opening period
+Register a dataset to open a group of files by name. On the machine that holds the files, edit `~/.config/viloka/data.toml`. If you set `XDG_CONFIG_HOME`, the default is `$XDG_CONFIG_HOME/viloka/data.toml`. Set `VILOKA_DATA_CONFIG` to specify a different file.
 
-On the machine that holds the data, add a table to `~/.config/viloka/data.toml` (the default location). Here each variable has its own directory, except that `u` and `v` share the same yearly wind files.
+In this example, each variable has its own directory except for `u` and `v`, which share yearly wind files. Adapt the root directory, file patterns and variable names to match your files.
 
 ```toml
 [datasets.era5]
@@ -148,15 +175,23 @@ patterns.v = "wind/wind_????.nc"
 period = ["2018-01", "2018-02"]
 ```
 
-Run `vl -d era5` to choose a field or enter a formula. The example opens January and February 2018, including the last time step in February. Use years, months, dates or timestamps. You can also write `period = "2018-01..2018-02"`. Omit `period` to open the entire record. In a session, `period all` restores the full record. Climatologies can use years outside the opening period.
+To open this example dataset, run the following command in a terminal on the machine that holds the files.
 
-To map a short name to a name in the file, use an entry such as `variables.u = "ugrd"`. You can also open several series directly, for example `vl 't/t_????.nc' 'z/z_????.nc' 'wind/wind_????.nc'`.
+```sh
+vl -d era5
+```
 
-## Maps, vertical cross sections and time series
+Select a field or enter a formula when prompted. The example opens the first time step of January 2018 through the last time step of February 2018. The `period` setting accepts years, months, dates or timestamps. The alternative form `period = "2018-01..2018-02"` selects the same two months.
 
-Use `axes X Y` to choose the horizontal and vertical axes of the plot. For example, `axes lat lev 135E #1` draws a north–south vertical cross section along 135°E at the first time step.
+Omit `period` to open the entire record, or enter `period all` during a session to restore it. The climatology calculation can use years outside the starting period.
 
-Supply the remaining coordinates in **`lon`, `lat`, `time`, `lev` order**, skipping displayed or absent axes. A single value fixes a coordinate. A range averages over it. Omit the final `850` in the longitude–time example if the file has no level axis.
+You can also map a short name to a variable in a file. For example, `variables.u = "ugrd"` lets you refer to the stored field `ugrd` as `u`. To open several file series without registering a dataset, use their paths directly, for example `vl 't/t_????.nc' 'z/z_????.nc' 'wind/wind_????.nc'`.
+
+## Plot maps, cross sections and time series
+
+In `axes X Y`, replace `X` and `Y` with the horizontal and vertical axes of the plot. Supply the remaining coordinates in **`lon`, `lat`, `time`, `lev` order**, skipping displayed or absent axes. A single value fixes a coordinate. A range averages over it.
+
+These examples use pressure-level data and the default index base of 1. If the file has no vertical axis, omit the final `850` in the longitude–time example.
 
 | Plot | Example for pressure-level data |
 |---|---|
@@ -167,91 +202,112 @@ Supply the remaining coordinates in **`lon`, `lat`, `time`, `lev` order**, skipp
 | Longitude–time section (Hovmöller diagram) | `axes lon time 5S..5N 850` averaged from 5°S to 5°N |
 | Time–latitude section | `axes time lat 120E..150E 850` averaged from 120°E to 150°E |
 
-Use `transpose` to swap axes, `log` for a logarithmic vertical axis, `reverse` to reverse time and `axes map` to return to the previous map.
+You can change the axes without entering the coordinates again. Use `transpose` to swap axes, `log` for a logarithmic vertical axis, `reverse` to reverse time and `axes map` to return to the previous map.
 
 ### Plot a point or area-mean time series
 
-Shift-click a point on a map for its time series at the current level. To specify the point and level, enter `ts 135E 35N 850` for 135°E, 35°N and 850 hPa. For an area mean, type `ts area` and drag a rectangle, or enter `ts 120E..150E 5S..5N 850`.
+Shift-click a point on the map to see its time series at the current level. You can also specify the coordinates and level. For example, `ts 135E 35N 850` plots the series at 135°E, 35°N and 850 hPa.
 
-### Turn a map into a Hovmöller diagram
+For an area mean, type `ts area` and drag a rectangle. For example, `ts 120E..150E 5S..5N 850` averages the 850 hPa field over 120°E–150°E and 5°S–5°N at each time step.
 
-Start with a map of daily mean specific humidity on pressure levels. This example needs data from 7 March 2017 through 25 December 2018. In the demo, **Ctrl+A** switches from anomalies back to specific humidity. If wind vectors are still visible, enter `wind off`.
+### Plot a Hovmöller diagram from a map (example)
 
-Enter the commands below in the plot window. The `axes` command turns the map into a longitude–time section at 850 hPa, averaging over 5°S–5°N at each longitude from 30°E to 210°E.
+This example shows how to isolate variations with periods of 20–100 days in daily mean specific humidity. The Hovmöller diagram covers January and February 2018 at 850 hPa. At each longitude from 30°E to 210°E, Viloka averages the field over 5°S–5°N.
 
-Here `period` selects the input for the 20–100 day Lanczos bandpass filter. Once time is a plot axis, `time` narrows the **display** to January–February 2018 while retaining 300 days of data on each side for the filter.
+For this example, the input files must cover that region and level from 7 March 2017 through 25 December 2018. That gives the Lanczos bandpass filter 300 days of data on either side of the two months shown.
+
+Start with a map of daily mean specific humidity on pressure levels. In the demo, **Ctrl+A** switches from anomalies back to specific humidity. If wind vectors are still visible, enter `wind off`.
+
+In the plot window, set the input period and longitude range, then switch to a longitude–time section. You can paste each block below as a single line and press **Enter**.
 
 ```text
-period 2017-03-07 2018-12-25
-lon 30 210
-axes lon time 5S..5N 850
-time 2018-01 2018-02
-filter time lanczos bandpass 20d 100d
+period 2017-03-07 2018-12-25; lon 30 210; axes lon time 5S..5N 850
+```
+
+Now that time is a plot axis, `time` changes only the display. The filter still uses the full interval selected with `period`.
+
+```text
+time 2018-01 2018-02; filter time lanczos bandpass 20d 100d
+```
+
+When the filtered section appears, save it as `hov.png`.
+
+```text
 save hov.png
 ```
 
-## Climatology, anomalies and other calculations
+## Calculate climatologies, anomalies and other fields
 
-Choose **Analysis** from the menu or enter a command at `vl>`. The examples are independent. Use `analysis off` to clear the calculation. Viloka reuses loaded grids and can run large calculations in parallel when resources permit.
+To calculate a field, choose **Analysis** from the menu or enter a command at `vl>`. Viloka reuses loaded grids and can run large calculations in parallel when CPU and memory are available. Each row below gives independent examples.
 
-| Task | Examples |
+| Task | Example commands and interpretation |
 |---|---|
-| Climatology and anomalies | `clim` toggles the climatological mean. `anomaly` subtracts it from the field. `baseline 1991 2020` sets the reference years (the default). Each grid point needs valid data in at least two years. `smooth` toggles daily climatology smoothing. `save-clim` saves these settings. |
-| Average or integrate | `mean lat 5S..5N`, `mean time #1..#8`, `integral lev 1000..500`. Pressure-level means use layer thickness as weights. For specific humidity, Viloka integrates with pressure in Pa and divides by gravity to give water mass per unit area in kg m⁻². Use `unit mm` for equivalent water depth. |
-| Gradients | `gradient lon` and `gradient lat` give eastward and northward derivatives per meter. `gradient mag` gives the horizontal magnitude. Use `gradient lev` or `gradient time` for vertical or time derivatives. |
+| Climatology and anomalies | `clim` toggles the climatological mean. `anomaly` subtracts that mean from the field. The reference period defaults to 1991–2020 (`baseline 1991 2020`). At each grid point, the mean requires valid values from at least two years for the same month (monthly data), calendar day (daily data) or day and time (subdaily data). `smooth` toggles smoothing for daily climatologies with coverage in all 12 months. `save-clim` saves these settings. |
+| Means and integrals | `mean lat 5S..5N` averages over latitude. `mean time #1..#8` averages eight time steps. Pressure-level means use pressure thickness as weights. For specific humidity, `integral lev 1000..500` integrates over pressure in Pa and divides by gravity to give water vapor mass per unit area in kg m⁻². `unit mm` gives the equivalent depth of liquid water. |
+| Gradients | `gradient lon` and `gradient lat` give eastward and northward derivatives per meter. `gradient mag` gives the horizontal gradient magnitude. `gradient lev` differentiates per Pa or per meter of height. `gradient time` differentiates per second. |
 | Wind diagnostics | `convergence u v` and `divergence u v` give horizontal convergence and divergence. `curl u v` gives the vertical component of relative vorticity. |
-| Advection | Choose **Analysis → Advection** or type `advection`. For the current scalar, use `advection horizontal u v`, `advection vertical w` or `advection 3d u v w`. Viloka offers matching winds to load from the dataset or nearby files. You can also add files manually. |
-| Resampling | `resample 1d mean` takes daily means. `resample 1mo sum` adds sample values by month. `resample mean` and `resample sum` prompt for an interval. Reset with `resample off`. |
-| Time integration | To accumulate a rate, integrate over the actual time interval. For example, `integral time 2022-12-31T00:00Z..2023-01-01T00:00Z` spans 24 hours. For instantaneous hourly data, `integral time #1..#24` spans 23 hours. |
-| Filtering | `filter time lanczos bandpass 20d 100d` or `filter space lon butterworth lowpass 1000km`. Choose `lowpass`, `highpass` or `bandpass` for `time`, `space`, `space lon` or `space lat`. Use `filter off time` to clear the time filter or `filter off` to clear all filters. |
+| Advection | Choose **Analysis → Advection** or type `advection`. For a scalar field, use `advection horizontal u v`, `advection vertical w` or `advection 3d u v w`. Viloka suggests matching winds from the dataset or nearby files. You can also add files manually. |
+| Resampling | `resample 1d mean` calculates daily means. `resample 1mo sum` adds the sample values in each month. `resample mean` and `resample sum` prompt for the interval. Reset with `resample off`. |
+| Accumulation over time | To accumulate a rate, integrate over the actual time interval. For example, `integral time 2022-12-31T00:00Z..2023-01-01T00:00Z` spans 24 hours. With hourly instantaneous values, `integral time #1..#24` spans 23 hours. |
+| Filtering | `filter time lanczos bandpass 20d 100d` isolates periods of 20–100 days. `filter space lon butterworth lowpass 1000km` applies a zonal low-pass filter. Choose `lowpass`, `highpass` or `bandpass` for `time`, `space`, `space lon` or `space lat`. Use `filter off time` to clear the time filter or `filter off` to clear all filters. |
+
+Use `analysis off` to clear the current calculation. Repeat `clim` or `anomaly` to turn off the corresponding view.
 
 ### Calculate a field from multiple variables
 
-Choose **Analysis → Formula** or type `calc`. Type or paste an expression, or click variables, constants, functions and operators to insert them at the cursor. **Tab** inserts the selected item. Check the preview and press **Enter**. The same expressions work at the `vl>` prompt.
+Use the formula editor or enter an expression at `vl>`. Choose **Analysis → Formula** or type `calc` to open the editor. Type or paste an expression, or click variables, constants, functions and operators to insert them at the cursor. **Tab** inserts the selected item. The editor previews the expression as you type. Press **Enter** to calculate the result.
+
+Variables can come from the same file or from different files. Viloka matches times and levels by coordinate and requires the same horizontal grid. It converts recognized units to SI and evaluates the formula before resampling, climatologies and filters. Missing values propagate. You can apply `advection` to the result. Use `calc off` to return to the source field.
 
 | Example | Result |
 |---|---|
 | `calc speed = sqrt(u^2 + v^2)` | Wind speed from two components in the same file or in separate files |
 | `calc MSE = c_p*t + z + L_v*q` | Moist static energy in J kg⁻¹ when `z` is geopotential, as in ERA5. For height in meters, use `g*z` instead of `z`. |
 | `calc aXY+bY/Z where a=2,b=0.5` | `2*X*Y + 0.5*Y/Z` for fields `X`, `Y` and `Z` |
-| `calc u*dx(q)` | The same product as `calc u∂q/∂x` or `calc u\frac{\partial q}{\partial x}` |
-| `calc integral(q,lev,1000,500)` | Water vapor in the 1000–500 hPa layer, equivalent to `calc \int_{500}^{1000} q\,dp/g` on a pressure axis in hPa |
+| `calc u*dx(q)` | The product of eastward wind and the zonal gradient of specific humidity, also written `calc u∂q/∂x` or `calc u\frac{\partial q}{\partial x}`. This term alone does not include the minus sign in the advective tendency. |
+| `calc integral(q,lev,1000,500)` | Water vapor mass per unit area (kg m⁻²) in the 1000–500 hPa layer, equivalent to `calc \int_{500}^{1000} q\,dp/g` on a pressure axis in hPa |
 
-Viloka matches times and levels by coordinate and requires the same horizontal grid. It converts recognized units to SI and evaluates the formula before resampling, climatologies and filters. Missing values propagate. You can apply `advection` to the result. Use `calc off` to return to the source field.
-
-- **Names.** Exact field names take priority. `T` also denotes `t` if there is no field named `T`. `c_pt2m` means `c_p*t2m` if the product is unambiguous. Use `*` to separate factors, backticks around special names and the displayed `@number` to distinguish duplicate names. All 46 constants from `kochi.constants` are available by name. Common symbols include `g`, `c_p`, `R_d` and `L_v` (vaporization at 0 °C). Use `const.g` if a field is named `g`.
-- **Functions.** Use `+ - * / ^`, parentheses, `abs`, `sqrt`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `exp`, `ln` or `log` (natural logarithm) and `log10`. Use dimensionless arguments for logarithms and exponentials. Trigonometric functions use radians. The formula editor also accepts LaTeX fractions, powers, roots, derivatives and definite integrals.
-- **Coordinates and units.** `dx` and `dy` differentiate per meter, `dp` per Pa, `dz` per meter of height and `dt` per second. You can also use `diff(q,lev)`. Pressure-level `integral` with `lev` uses positive pressure thickness divided by gravity. With `p`, the integral is signed and uses Pa, without dividing by gravity. Advection is the negative wind–gradient product. Its vertical term uses pressure velocity on pressure levels and upward velocity on height levels.
+- **Field names and constants.** Exact field names take priority. For example, `T` also denotes `t` if there is no field named `T`. Viloka reads `c_pt2m` as `c_p*t2m` when the product is unambiguous. Use `*` to separate factors, backticks around special names and the displayed `@number` to distinguish duplicate names. The 46 physical constants from `kochi.constants` are available by name, along with `pi` and `e`. Examples include `g`, `c_p`, `R_d` and `L_v` (latent heat of vaporization at 0 °C). If a field is named `g`, use `const.g` for gravity.
+- **Operators and functions.** Expressions support `+ - * / ^`, parentheses, `abs`, `sqrt`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `exp`, `ln` or `log` (natural logarithm) and `log10`. Logarithms and exponentials take dimensionless arguments. Trigonometric functions use radians. The editor also accepts LaTeX fractions, powers, roots, derivatives and definite integrals.
+- **Coordinates and units.** `dx` and `dy` differentiate per meter, `dp` per Pa, `dz` per meter of height and `dt` per second. You can also specify an axis, for example `diff(q,lev)`. A pressure-level `integral` with `lev` uses positive pressure thickness divided by gravity. With `p`, the integral is signed and uses Pa, without dividing by gravity.
+- **Advection.** The advective tendency is the negative dot product of velocity and the scalar gradient. In the advection examples, the vertical component `w` must match the vertical coordinate. Use pressure velocity (ω, Pa s⁻¹) on pressure levels and upward velocity (m s⁻¹) on height levels.
 
 ## Save calculated data
 
-Press **Ctrl+S** and choose **NetCDF**, **GRIB2** or **GrADS**. You can also type `save nc`, `save grib2` or `save ctl` to open a form. **The light gray text in each blank axis field shows which coordinates Viloka will save.** Leave the field blank to use the current view, or type a different range.
+Press **Ctrl+S** and choose **NetCDF**, **GRIB2** or **GrADS**. To open the same forms at `vl>`, use `save nc` (or `save netcdf`), `save grib2` or `save ctl` (or `save grads`). **The light gray text in each blank axis field shows which coordinates Viloka will save.** Leave the field blank to use the current view, or enter another range.
 
-Viloka saves every grid point in the selected ranges, including the full wind components and any contour overlay, in the units shown. Map projection, color limits and arrow spacing do not change the exported values.
+Viloka saves every grid point in the selected ranges, in the units shown. When present, both wind components and the contour field are also saved. Map projection, color limits and arrow spacing do not change the exported values.
 
-| Example | What Viloka saves |
+For example, to save a region of East Asia to one NetCDF file, enter this command with a pressure-level map open. It selects 120°E–150°E and 25°N–55°N, the first eight time steps and levels from 1000 to 700 hPa.
+
+```text
+save eastasia.nc region 120 150 25 55 time #1:#8 lev 1000:700
+```
+
+| Other examples | What Viloka saves |
 |---|---|
 | `save result.nc` | The current map, cross section or time series, including any calculations |
-| `save eastasia.nc region 120 150 25 55 time #1:#8 lev 1000:700` | One dataset covering 120–150°E and 25–55°N, the first eight time steps and levels from 1000 to 700 hPa |
-| `save field.grib2 lon 170:210 lat 10S:10N` | A map subset crossing the date line |
+| `save field.grib2 lon 170:210 lat 10S:10N` | A map subset crossing the date line. For time averages or accumulations, the input must include interval bounds. |
 | `save hov.ctl time 2018-01:2018-02` | The selected two months of a Hovmöller diagram in `hov.ctl` and `hov.dat` |
 | `save humidity.nc time 2018-01:2018-02 split month` | Two files named `humidity_201801.nc` and `humidity_201802.nc` |
 
-The export range leaves the plot unchanged. Use `region all` for the entire map. To change a fixed section position or the bounds of a mean or integral, change the calculation first. Over SSH, `save destination` switches between your computer and the server.
+Changing the export range leaves the plot unchanged. Use `region all` for the entire map. To change a fixed section position or the bounds of a mean or integral, change the calculation first. Over SSH, `save destination` switches between your computer and the server.
 
-**Split** defaults to **None** (one dataset). To group files by the timestamps in the data, click **Yearly**, **Monthly** or **Daily**, or use **←** and **→** on the Split row. The equivalent commands use `split year`, `split month` or `split day`. Viloka adds `_YYYY`, `_YYYYMM` or `_YYYYMMDD` before the extension. Calculations use the same input period across file boundaries. Each GrADS period gets a matching pair of files.
+For data with a time axis, **Split** defaults to **None**, which creates one dataset. To split the output by the timestamps in the data, click **Yearly**, **Monthly** or **Daily**, or use **←** and **→** on the Split row.
+
+The equivalent command options are `split year`, `split month` or `split day`. Viloka adds `_YYYY`, `_YYYYMM` or `_YYYYMMDD` before the extension. Calculations use the same input period across file boundaries. GrADS output includes a descriptor and a binary file for each period.
 
 - **NetCDF** is the most flexible choice for further analysis. Viloka writes losslessly compressed NetCDF-4 with CF coordinates, units, missing values and processing history.
-- **GRIB2** requires a regular latitude–longitude grid and Gregorian timestamps. Time averages and accumulations need known interval bounds. Viloka uses lossless packing where possible, including CCSDS compression when supported. Fields without a matching standard parameter and unit use local identifiers. Viloka preserves their names and units in the local section, which other readers may ignore. Use `unit native` to keep specific humidity in kg kg⁻¹ when that is the input unit.
+- **GRIB2** requires a regular latitude–longitude grid and Gregorian timestamps. Viloka uses lossless packing where possible, including CCSDS compression when supported. It uses IEEE floating-point values if integer packing would lose precision in the tested readers. Fields without a matching standard parameter and unit use local identifiers. Other readers may ignore the names and units recorded in the local use section. For example, use `unit native` to keep specific humidity in kg kg⁻¹ when that is the input unit.
 - **GrADS** uses a text descriptor and a little-endian, uncompressed 32-bit binary file for direct access. Keep both files together. Use a filename without spaces and a regular time axis on whole minutes.
 
 ## Commands and shortcuts
 
-Press **Enter** on an empty line or right-click the plot for `menu`. Type `help` for actions available in the current view. Open a group directly with `view`, `map`, `plot`, `sections`, `analysis` or `prefs`. Use `language en` or `language ja` to switch interface language.
+Press **Enter** on an empty line or right-click the plot to open the menu (`menu`). Type `help` for actions available in the current view. Open a group directly with `view`, `map`, `plot`, `sections`, `analysis` or `prefs`. Use `language en` or `language ja` to switch the interface language.
 
 ### Keyboard shortcuts
 
-Use these keys when the command line is empty.
+These shortcuts apply when the command line is empty.
 
 | Keys | Action | Keys | Action |
 |---|---|---|---|
@@ -267,41 +323,43 @@ Use these keys when the command line is empty.
 
 ### Mouse and window controls
 
-- **Drag** to zoom. **Hover** to read values. **Click** to pin a point, move it with the arrow keys and press **Enter** for its time series. **Shift+click** opens the series directly. Hold an arrow key to repeat. **Esc** cancels a selection or clears a reference line.
-- Click the time, level or colorbar to change it. Scroll to step through time, or scroll over the level label to change levels. Confirm the time slider with **Enter**. The level slider applies on release.
-- Outside full screen, use **Cmd** or **Ctrl** with **+**, **=** or **−** to resize the window. On macOS, **Ctrl+click** also opens the context menu. **Cmd+W** or **Cmd+Q** closes the window (**Super+W** or **Super+Q** on Linux).
+- **Zoom and inspect.** Drag to zoom. Hover to read values. Click to pin a point, move it with the arrow keys and press **Enter** for its time series. **Shift+click** opens the series directly. Hold an arrow key to repeat. **Esc** cancels a selection or clears a reference line.
+- **Step through time and levels.** Click the time, level or colorbar to change it. Scroll to step through time, or scroll over the level label to change levels. Confirm the time slider with **Enter**. The level slider applies on release.
+- **Resize and close the window.** Outside full screen, use **Cmd** or **Ctrl** with **+**, **=** or **−** to resize. On macOS, **Ctrl+click** opens the context menu and **Cmd+W** or **Cmd+Q** closes the window. On Linux, **Super+W** or **Super+Q** closes the window unless your desktop environment reserves the shortcut.
 
 ### Command reference
+
+The examples in this reference are independent. Substitute your own variable names, coordinates, filenames and display settings. Index examples use the default starting index of 1.
 
 <details>
 <summary>Coordinates, playback and time series</summary>
 
-| Task | Commands |
-|---|---|
-| Select coordinates | `lev 850` (`plev` is an alias), `time latest`, `time #-1`. Use `index 0` or `index 1` (default) to choose the first index. Negative indices count from the end. |
-| Select endpoints | `first` / `last`, `min` / `max`, `earliest` / `latest`, `westernmost` / `easternmost`, `southernmost` / `northernmost`, `bottom` / `top`. On a displayed longitude or latitude axis, specify a range. A single value selects a fixed coordinate on a section. |
-| Specify ranges | Use `..`, `:` or `~` with either end optional, as in `time #100:`, `time :#500` or `lon all`. `time 2018-01` selects the first step of that month. `time 2010 2020` runs from the first available step of 2010 through the last of 2020. |
-| Set the extent | `lon 120 150; lat 25 55` or `region 120 150 25 55`. `fit` fits a map to the grid. `zoom` selects section or series bounds. `world` resets the extent. |
-| Set the period | A `time` range zooms a time axis or limits playback on a map. `time all` resets it. `period` changes the data subset even on a time axis. `period all` restores the full record. |
-| Play frames | `playback #1 #8 5fps` sets the interval and speed. On eligible unfiltered PlateCarree maps of public ERA5, `buffer 60` or `buffer -60` preloads up to 60 frames forward or backward (limit 240). |
-| Inspect and plot | `inspect` selects a point by coordinates. `ts here` uses the last point inspected. `ts point` starts a click selection and `ts area` a drag selection. While selecting, press **Enter** to type coordinates or right-click to cancel. You can also use `ts coords` (alias `coords`). See [time series examples](#plot-a-point-or-area-mean-time-series). |
+| Task | How it works | Examples |
+|---|---|---|
+| Coordinates and indices | `plev` is an alias for `lev`. Indices start at 1 by default (`index 1`). Use `index 0` for zero-based indexing. Negative indices count from the end. | On a map, `lev 850` selects 850 hPa. `time latest` and `time #-1` select the last time step. |
+| Endpoints | Use the keywords for the axis in question. A displayed longitude or latitude axis needs a range. On a section, one value can set a fixed coordinate. | `first` / `last`, `min` / `max`, `earliest` / `latest`, `westernmost` / `easternmost`, `southernmost` / `northernmost`, `bottom` / `top` |
+| Ranges | Separate the endpoints with `..`, `:` or `~`. Either endpoint can be omitted. A year or month on its own selects the first available step in that period. | `time #100:` starts at step 100. `time :#500` ends at step 500. `lon all` restores all longitudes. `time 2018-01` selects the first step in January 2018. |
+| Plot extent | `fit` fits the map to the grid. `zoom` sets section or time series bounds. `world` resets the extent. | `lon 120 150; lat 25 55` and `region 120 150 25 55` select the same area. |
+| Time range and data period | A `time` range zooms a time axis or limits playback on a map. `time all` resets it. `period` changes the input period even on a time axis. `period all` restores the full record. | `time 2010 2020` covers the first available step of 2010 through the last of 2020. |
+| Playback and preloading | Set the interval and speed, then press **Space** to play. On eligible unfiltered PlateCarree maps of public ERA5, you can preload up to 240 frames. | `playback #1 #8 5fps` sets steps 1–8 at five frames per second. `buffer 60` preloads up to 60 frames forward and `buffer -60` up to 60 backward. |
+| Points and time series | `inspect` selects a point by coordinates. `ts here` uses the last point inspected. `ts point` starts a click selection and `ts area` a drag selection. While selecting, press **Enter** to type coordinates or right-click to cancel. | For direct entry use `ts coords` (alias `coords`). See [time series examples](#plot-a-point-or-area-mean-time-series). |
 
 </details>
 
 <details>
 <summary>Variables, layers, maps and colors</summary>
 
-| Task | Commands |
-|---|---|
-| Choose data | `datasets` lists registered datasets. For file inputs, `add` opens a file browser. `details` shows metadata. `vars q`, `vars u v` and `vars q u v` select a scalar, wind alone or both. |
-| Combine fields | `main q` changes the main field. `overlay u` adds contours and `wind u v` adds arrows. Use `overlay off` and `wind off` to remove them. In `layers`, choose whether to interpolate mismatched horizontal grids. |
-| Style the plot | `style contourf`, `style pcolormesh` or `style contour`. For visible contours, `contour 0.7 blue off` sets width, color and labels. Click the label field or use **← →** to toggle it. |
-| Draw vectors | With wind active, `vector 25 1.5 blue` sets spacing, length and color. Use `wind u w` on longitude–level sections or `wind v w` on latitude–level sections if `w` is vertical velocity. `vector vertical 2` doubles the vertical scale. |
-| Set map options | Choose among nine projections with `proj`, for example `proj robinson`. `center` sets projection parameters. Use `land on`, `land off` or `land #333333` for the land mask. |
-| Set grid lines | `grid on 1 blue off` sets lines, width, color and labels on any plot. Click the line or label switch to toggle it. `grid default` edits defaults and `grid save` saves the current settings. |
-| Set colors | `cmap viridis`, `cmap reverse`, `cmap auto`. In the chooser, hover or use **↑ ↓** to preview, **Space** or the reverse button to flip the colors, then click or press **Enter** to apply. `palette` saves the choice for this variable and quantity. |
-| Set the scale | `range -3.5 3.5 0.5` sets limits and step. `scale` opens the manual form. An interior boundary at zero merges the two adjacent intervals into one white band. `range auto` restores automatic levels. `range region` uses the current region, `range exact` scans all times and `range levels` toggles a common scale across levels. `autorange on` or `autorange off` controls rescaling on zoom. |
-| Set units | `unit C`, `unit native` or `unit auto`. Use `unit interval` to specify the time span for energy–flux conversions. `math 2 -1` displays 2x − 1 after conversion. `math reset` clears the transformation. |
+| Task | How it works | Examples |
+|---|---|---|
+| Data selection | `datasets` lists registered datasets. For file inputs, `add` opens a file browser. `details` shows metadata. | `vars q`, `vars u v` and `vars q u v` select a scalar, wind alone or both. |
+| Layers | In `layers`, choose whether to interpolate mismatched horizontal grids. `overlay off` removes contours and `wind off` removes vectors. | `main q` selects specific humidity. `overlay u` adds contours and `wind u v` adds arrows. |
+| Plot style | Choose filled contours, a colored mesh or contour lines. For contour labels, click the switch or press **← →**. | `style contourf`, `style pcolormesh` or `style contour`. `contour 0.7 blue off` sets line width and color and hides the labels. |
+| Vectors | Set spacing, length and color. On a vertical section, pair the horizontal component along the section with vertical velocity (`w`). | `vector 25 1.5 blue`. Use `wind u w` on longitude–level sections or `wind v w` on latitude–level sections. `vector vertical 2` doubles the vertical scale. |
+| Map and land mask | Choose among nine projections with `proj`. `center` sets projection parameters. Use `land on` or `land off` for the land mask. | `proj robinson` selects the Robinson projection. `land #333333` sets the mask color. |
+| Grid lines and tick labels | Grid lines and tick labels can be toggled independently on any plot. Click the line or label switch to toggle it. `grid default` edits defaults and `grid save` saves the current settings. | `grid on 1 blue off` draws blue grid lines one pixel wide and hides the tick labels. |
+| Colormap | Hover or press **↑ ↓** to preview. Use **Space** or the reverse button to flip the colors, then click or press **Enter** to apply. `palette` saves the choice for this variable and quantity. | `cmap viridis` selects Viridis. `cmap reverse` reverses the palette. `cmap auto` restores automatic selection. |
+| Color scale | `scale` opens the manual form. `range auto` restores automatic levels. `range region` uses the current region, `range exact` scans all times and `range levels` toggles a common scale across levels. `autorange on` and `autorange off` control rescaling on zoom. | `range -3.5 3.5 0.5` sets the limits and interval. When zero is an interior boundary, the two adjacent intervals form one white band. |
+| Units and scaling | Use `unit interval` for the time span of an energy–flux conversion. Arithmetic scaling applies after unit conversion. `math reset` clears it. | `unit C`, `unit native` or `unit auto` select Celsius, input units or automatic conversion. `math 2 -1` displays 2x − 1. |
 
 </details>
 
@@ -319,25 +377,36 @@ Use these keys when the command line is empty.
 <details>
 <summary>Export, saved views and preferences</summary>
 
-- **Save calculated values.** Choose [NetCDF, GRIB2 or GrADS](#save-calculated-data) with **Ctrl+S**, or type `save result.nc` to save the grid in view.
-- **Save a plot.** Use `save map.png` or `save section.pdf` for a still image. For animations, use `save h264 wind.mp4`, `save h265 wind.mp4` or `save wind.gif` with FFmpeg. Enter `save png`, `save pdf` or `save gif` to open a form. `batch time #1 #8 png` saves separate images. `batch` also accepts level ranges, PDF and an output directory.
-- **Choose defaults.** `save theme dark` or `save theme light` changes the export background. For future exports use `save default theme light` or `save default theme dark` and `save default destination local` or `save default destination remote`. `defaults` controls width, resolution, movie size and frame rate. Choose `codec h264`, `codec h265` or `codec gif`.
-- **Recall settings.** `views` saves or reopens named plot settings. `prefs` includes `theme system`, `theme light`, `theme dark`, language and indexing.
-- **Manage data.** `stats` recalculates statistics. `prepare` precomputes ranges for all levels. Set the cloud disk cache limit with `cache 512m`, `cache 1g`, `cache 2g`, `cache 5g`, `cache 10g` or `cache off`.
+| What to save | How it works | Example commands |
+|---|---|---|
+| Grid values | Press **Ctrl+S** and select [NetCDF, GRIB2 or GrADS](#save-calculated-data). | `save result.nc` |
+| Images | Open a form with `save png` or `save pdf`, or specify a filename. | `save map.png`, `save section.pdf` |
+| Animations | Install FFmpeg for video and GIF export. `save gif` opens the GIF form. | `save h264 wind.mp4`, `save h265 wind.mp4`, `save wind.gif` |
+| Separate images | `batch` accepts time or level ranges, PNG or PDF and an output directory. | `batch time #1 #8 png` saves one PNG per time step. |
+
+- **Export settings.** Use `save theme dark` or `save theme light` for the current export background. For future exports, use `save default theme light` or `save default theme dark` and `save default destination local` or `save default destination remote`.
+- **Output size and format.** `defaults` controls width, resolution, movie size and frame rate. Choose `codec h264`, `codec h265` or `codec gif`.
+- **Saved views and preferences.** `views` saves or reopens named plot settings. `prefs` includes `theme system`, `theme light`, `theme dark`, language and indexing.
+- **Statistics and disk cache.** `stats` recalculates statistics. `prepare` precomputes ranges for all levels. Set the cloud disk cache limit with `cache 512m`, `cache 1g`, `cache 2g`, `cache 5g`, `cache 10g` or `cache off`.
+- **Optional shell commands.** Add `--dry-run` to preview changes without applying them, for example `vl setup lab --dry-run`, `vl update --dry-run` or `vl uninstall --dry-run`. This also works when removing a host entry.
 
 </details>
 
 ## Update or uninstall
 
-Run `vl update` on your laptop and on each server. Use `vl update --dry-run` to preview the update.
+To update Viloka, run this command in a terminal on your computer and on each server.
 
-Close Viloka on the machine you want to remove it from. To preview the files and settings affected, run `vl uninstall --dry-run`. To remove a copy installed by the Viloka installer, run the following command on that machine.
+```sh
+vl update
+```
+
+**Uninstalling Viloka also deletes settings, dataset registrations, command history, saved views and caches by default.** To keep these for a future installation, use `vl uninstall --keep-data`. Both options remove the local SSH display setup and leave your input data, exported files and any shared PATH entry in place.
+
+If you used the installer, close Viloka on the target machine and run this command in its terminal.
 
 ```sh
 vl uninstall
 ```
-
-**By default, this also deletes your Viloka settings, dataset registrations, command history, saved views and caches.** Use `vl uninstall --keep-data` to retain them for a future installation. Both commands remove the local SSH display setup and leave source datasets and exported files in place. A PATH entry shared with other tools is kept.
 
 ## License and credits
 
