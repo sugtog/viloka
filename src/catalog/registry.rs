@@ -41,6 +41,9 @@ struct Dataset {
     #[serde(default)]
     units: BTreeMap<String, String>,
     #[serde(default)]
+    unit_corrections: BTreeMap<String, [String; 2]>,
+    bounds_decimals: Option<u8>,
+    #[serde(default)]
     standard_names: BTreeMap<String, String>,
 }
 
@@ -286,6 +289,8 @@ impl Config {
             ensure!(!name.is_empty(), "変数 {v} の対応先が空です。");
             let hint = Hint {
                 units: d.units.get(v).cloned(),
+                unit_correction: d.unit_corrections.get(v).cloned(),
+                bounds_decimals: d.bounds_decimals,
                 standard_name: d.standard_names.get(v).cloned(),
             };
             if let Some(prev) = hints.insert(name.clone(), hint.clone()) {
@@ -661,6 +666,77 @@ mod tests {
             period(&static_meta, Some(&["2000".into(), "".into()]))?,
             0..1
         );
+        Ok(())
+    }
+
+    #[test]
+    fn registered_metadata_fixes_keep_distinct_measurements_separate() -> Result<()> {
+        let dir = tempdir()?;
+        for year in [1978, 1979, 2025] {
+            fs::write(dir.path().join(format!("{year}.nc")), [])?;
+        }
+        let config: Config = toml::from_str(&format!(
+            r#"[datasets.wind]
+            root="{}"
+            pattern="????.nc"
+            period="1979.."
+            units.v="m s-1"
+            unit_corrections.v=["m", "m s-1"]
+            standard_names.v="northward_wind"
+            bounds_decimals=1
+            "#,
+            dir.path().display(),
+        ))?;
+        let read = |path: &Path| -> Result<Vec<Source>> {
+            let year = path.file_stem().unwrap().to_str().unwrap().parse()?;
+            let time = Stamp::new(year, 1, 1, 0, 0, 0, Default::default())?;
+            let edge = match year {
+                1978 => 128.1_f32.next_down() as f64,
+                1979 => 128.1_f32 as f64,
+                _ => 128.1,
+            };
+            Ok(vec![Source {
+                meta: Meta {
+                    name: "v".into(),
+                    units: match year {
+                        1978 => "m",
+                        1979 => "m s-1",
+                        _ => "",
+                    }
+                    .into(),
+                    times: vec![time].into(),
+                    lon: vec![128.05],
+                    lat: vec![0.05],
+                    bounds_lon: vec![[128., edge]],
+                    bounds_lat: vec![[0., 0.1]],
+                    ..Default::default()
+                },
+                paths: vec![path.into()],
+                reader: Box::new(NeverRead),
+            }])
+        };
+        let job = || config.resolve("host", "wind", &["v".into()]);
+        let first = load(job()?, read)?;
+        assert_eq!(first.fields.len(), 1);
+        assert_eq!(first.fields[0].meta.bounds_lon, [[128., 128.1]]);
+        assert_eq!(first.fields[0].meta.units, "m s-1");
+        assert_eq!(first.periods[0], 1..3);
+        fs::write(dir.path().join("2026.nc"), [])?;
+        assert_eq!(load(job()?, read)?.periods[0], 1..4);
+        let other = load(job()?, |p| {
+            let mut f = read(p)?;
+            match f[0].meta.times[0].year {
+                2025 => f[0].meta.units = "km/h".into(),
+                2026 => f[0].meta.bounds_lon[0][1] = 128.101,
+                _ => {}
+            }
+            Ok(f)
+        })?;
+        assert_eq!(other.fields.len(), 3);
+        let mut raw = job()?;
+        raw.hints.clear();
+        raw.period = None;
+        assert_eq!(load(raw, read)?.fields.len(), 3);
         Ok(())
     }
 

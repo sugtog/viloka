@@ -195,9 +195,13 @@ vl -d era5
 
 Select a field or enter a formula when prompted. The example opens the first time step of January 2018 through the last time step of February 2018. The `period` setting accepts years, months, dates or timestamps. The alternative form `period = "2018-01..2018-02"` selects the same two months.
 
+For an archive that grows over time, leave the end date open. For example, `period = "1979.."` selects the first available time step on or after January 1, 1979 through the latest one. Reopen the dataset to include new files that match the pattern.
+
 Omit `period` to open the entire record, or enter `period all` during a session to restore it. The climatology calculation can use years outside the starting period.
 
 You can also map a short name to a variable in a file. For example, `variables.u = "ugrd"` lets you refer to the stored field `ugrd` as `u`. To open several file series without registering a dataset, use their paths directly, for example `vl 't/t_????.nc' 'z/z_????.nc' 'wind/wind_????.nc'`.
+
+If files in the same series have inconsistent metadata, check the original source before correcting it in the dataset entry. For example, `units.v = "m s-1"` fills a missing unit and `unit_corrections.v = ["m", "m s-1"]` corrects only the exact label `m`. Neither converts the values. On a grid with edges at tenths of a degree, `bounds_decimals = 1` aligns latitude and longitude bounds that differ from the nominal edges by at most one single-precision rounding step. It leaves grid centers and source files unchanged.
 
 ## Plot maps, cross sections and time series
 

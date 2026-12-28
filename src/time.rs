@@ -282,7 +282,12 @@ pub(crate) fn decode_cf_with_precision(
         since.eq_ignore_ascii_case("since"),
         "時間座標の単位を解釈できません。{units}"
     );
-    let (start, fraction) = parse_clock(epoch, cal, true)?;
+    // NOAA 等の CF 基準時刻では 00:00:0.0 のように秒の先頭のゼロを省く。
+    // 区切りのない時刻や、コマンド欄で入力した日時の解釈は変えない。
+    static SHORT_SECOND: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(:[0-9]{2}:)([0-9])([^0-9]|$)").unwrap());
+    let epoch = SHORT_SECOND.replace(epoch, "${1}0${2}${3}");
+    let (start, fraction) = parse_clock(&epoch, cal, true)?;
     let check = |t: Stamp| -> Result<()> {
         ensure!(
             cal != Calendar::Gregorian || (t.year, t.month, t.day) >= (1582, 10, 15),
@@ -398,6 +403,36 @@ mod tests {
             assert!(decode_cf(&[bad], "seconds since 1970-01-01", Gregorian).is_err());
         }
         assert!(decode_cf(&[1.], "microseconds since 2025-01-01", Gregorian).is_err());
+    }
+
+    #[test]
+    fn cf_single_digit_seconds() {
+        let values = [-1., 0., 1.5];
+        assert_eq!(
+            decode_cf(&values, "hours since 1800-01-01 00:00:0.0", Gregorian).unwrap(),
+            decode_cf(&values, "hours since 1800-01-01 00:00:00.0", Gregorian).unwrap()
+        );
+        assert_eq!(
+            decode_cf(
+                &[0.5],
+                "seconds since 1800-01-01 09:30:1.5 +09:30",
+                Gregorian
+            )
+            .unwrap()[0]
+                .to_string(),
+            "1800-01-01 00:00:02Z"
+        );
+        for bad in [
+            "hours since 1800-01-01 00:00:60.0",
+            "hours since 1800-01-01 00:00:99.0",
+            "hours since 1800-01-01 00:60:0.0",
+            "hours since 1800-01-01 00:000.0",
+            "hours since 1800-01-01 00:00:0.0 +09:60",
+            "seconds since 1800-01-01 00:00:0.5",
+        ] {
+            assert!(decode_cf(&[0.], bad, Gregorian).is_err(), "{bad}");
+        }
+        assert!(Stamp::parse("1800-01-01 00:00:0.0", Gregorian).is_err());
     }
 
     #[test]

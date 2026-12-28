@@ -107,7 +107,43 @@ fn variables(args: &[String]) -> Result<Vec<String>> {
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Hint {
     units: Option<String>,
+    unit_correction: Option<[String; 2]>,
+    bounds_decimals: Option<u8>,
     standard_name: Option<String>,
+}
+
+impl Hint {
+    fn apply(&self, m: &mut Meta) {
+        // 明示した誤表記だけを訂正し、別の単位で更新されたデータには適用しない。
+        if m.units.trim().is_empty() {
+            if let Some(units) = &self.units {
+                m.units.clone_from(units);
+            }
+        } else if let Some([original, corrected]) = &self.unit_correction
+            && m.units.trim() == original
+        {
+            m.units.clone_from(corrected);
+        }
+        if m.standard_name.trim().is_empty()
+            && let Some(name) = &self.standard_name
+        {
+            m.standard_name.clone_from(name);
+        }
+        if let Some(decimals) = self.bounds_decimals {
+            // 格子中心は動かさない。指定した境界と単精度で高々1 ULPの差だけをそろえる。
+            let scale = 10_f64.powi(i32::from(decimals));
+            for edge in m.bounds_lat.iter_mut().chain(&mut m.bounds_lon).flatten() {
+                let source = *edge as f32;
+                let exact = (*edge * scale).round() / scale;
+                let target = exact as f32;
+                if f64::from(source) == *edge
+                    && (source.next_down()..=source.next_up()).contains(&target)
+                {
+                    *edge = exact;
+                }
+            }
+        }
+    }
 }
 
 type OpenedFile = (PathBuf, Vec<Source>);
@@ -507,16 +543,7 @@ fn load_checked(
             if f.names.is_empty() || f.names.contains(&field.meta.name) {
                 pending.remove(field.meta.name.as_str());
                 if let Some(hint) = job.hints.get(&field.meta.name) {
-                    if field.meta.units.trim().is_empty()
-                        && let Some(units) = &hint.units
-                    {
-                        field.meta.units = units.clone();
-                    }
-                    if field.meta.standard_name.trim().is_empty()
-                        && let Some(name) = &hint.standard_name
-                    {
-                        field.meta.standard_name = name.clone();
-                    }
+                    hint.apply(&mut field.meta);
                 }
                 groups[f.group].add(field, &mut warnings);
             } else if !pending.is_empty() {
