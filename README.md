@@ -4,7 +4,7 @@
 
 **Viloka** (pronounced *vee-LOH-kah*) is a fast, lightweight NetCDF and GRIB viewer for macOS and Linux. It gives you a quick look at gridded weather, climate and ocean data, including GrADS binary grids, before you start a more detailed analysis.
 
-**Open files on a remote server over SSH and view the plots on your own computer.** The server reads the files, runs the calculations and sends the data needed for the plot. You can use the GUI, keyboard shortcuts and Unix-style commands in the same session, without copying the files first or setting up X11 forwarding.
+**Explore remote data over SSH without copying the files to your computer first.** In Viloka's client–server model, the server reads the files and performs scientific calculations. The client runs a native GUI on your computer and draws the plots there. You can use the mouse, keyboard shortcuts and Unix-style commands in the same session.
 
 **Viloka can calculate and plot quantities that aren't stored in your files.** For example, to see where it's warmer than usual for the time of year, open a temperature record that covers the reference period and enter `anomaly`. Viloka subtracts the climatological mean at each grid point and maps the temperature anomaly. You can also filter a time series, map a horizontal gradient or calculate moisture advection in the same window.
 
@@ -78,6 +78,8 @@ A semicolon (`;`) separates Viloka commands on the same line. Use `analysis off`
 ## Open remote files over SSH
 
 You can open remote files from your laptop or run Viloka after logging in to the server. Both methods work with any supported dataset.
+
+Neither method requires X11 forwarding, and Mac users don't need XQuartz. Viloka uses its own binary protocol to exchange requests and plot data over the SSH connection.
 
 The examples below use ERA5 files. Replace `lab` with your SSH host or alias and use the paths and variable names from your files on the server.
 
