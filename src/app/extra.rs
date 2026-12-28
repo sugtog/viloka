@@ -60,6 +60,12 @@ impl App {
             self.c.config.clone(),
             std::mem::take(&mut self.c.history),
         );
+        // 変数選択から戻るときは、登録一覧の絞り込みと選択位置をそのまま使う。
+        if c.info.fields.is_empty()
+            && let Some(picker) = self.c.panels.pop().filter(|p| p.id == Menu::Datasets)
+        {
+            c.panels.insert(0, picker);
+        }
         // 起動時の一覧で選んだ組を、実際の変数名、格子、時刻、層で再照合する。
         // 警告がある場合や一意に特定できない場合は通常の選択画面を残す。
         if !c.chosen

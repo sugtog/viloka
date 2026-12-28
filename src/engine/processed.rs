@@ -133,6 +133,8 @@ impl Processing {
 
     fn output_meta(&self, mut m: Meta) -> Meta {
         let kind = crate::color::classify(&m);
+        m.moisture_difference =
+            crate::color::moisture_difference(&m).map(|difference| difference || self.signed());
         let temperature_difference = self.signed() || crate::color::anomaly(&m);
         let history = self.history();
         let suffix = history
@@ -141,15 +143,13 @@ impl Processing {
             .collect::<Vec<_>>()
             .join("_")
             .to_ascii_lowercase();
-        let label = if m.long_name.is_empty() {
-            &m.name
-        } else {
-            &m.long_name
-        };
+        let mut label = crate::render::names::Label::default();
+        label.projected(&m);
         let difference = if self.signed() { " difference" } else { "" };
-        let long_name = format!("{label}{difference} ({history})");
+        let long_name = format!("{}{difference} ({history})", label.text);
         m.name = format!("{}_{}", m.name, suffix);
         m.long_name = long_name;
+        m.title_italic = label.italic;
         if self.signed() {
             // 温度の差では摂氏の原点を持たない。数値の差はそのまま K で表せる。
             if crate::units::display(&m.units) == "°C" {

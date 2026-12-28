@@ -93,7 +93,6 @@ impl Control {
             ThemeMode::Light => s("ライト", "Light"),
             ThemeMode::Dark => s("ダーク", "Dark"),
         };
-        let m = self.m();
         let v = &self.view;
         let base = self.config.index_base;
         let list = |label: String, rows: Vec<(String, Operation)>| Panel::list(id, &label, rows);
@@ -115,7 +114,7 @@ impl Control {
                 p.set_placeholder(0, s("例  hadv", "e.g. hadv"));
                 p
             }
-            Menu::Advection => self.advection_menu(),
+            Menu::Advection(target) => self.advection_menu(target),
             Menu::Components(verb) => self.component_form(verb),
             Menu::Vectors => self.vectors_menu(),
             Menu::Contours => self.contours_menu(),
@@ -165,7 +164,7 @@ impl Control {
                 if v.axes.contains(&Axis::Lon) || v.axes.contains(&Axis::Lat) {
                     items.push((s("この領域で色を調整", "Rescale to region"), ByRegion))
                 }
-                if m.nz() > 1 && !v.axes.contains(&Axis::Z) {
+                if self.m().nz() > 1 && !v.axes.contains(&Axis::Z) {
                     items.push((
                         if v.all_levels {
                             s("層ごとに色を調整", "Separate range per level")
@@ -289,14 +288,29 @@ impl Control {
             )
             .select_op(Project(v.projection)),
             Menu::Candidates => unreachable!(),
-            Menu::Datasets => list(
-                s("登録データ", "Datasets"),
-                self.info
-                    .registered
-                    .iter()
-                    .map(|name| (name.clone(), ListVars(name.clone())))
-                    .collect(),
-            ),
+            Menu::Datasets => {
+                let mut title = s("登録データセット", "Datasets");
+                if self.info.remote {
+                    title.push_str(&format!(" · {}", self.info.host));
+                }
+                let names = &self.info.registered;
+                let mut page = list(
+                    format!("{title}  ({})", names.len()),
+                    names
+                        .iter()
+                        .map(|name| (name.clone(), ListVars(name.clone())))
+                        .collect(),
+                );
+                page.hint = s(
+                    "名前で絞り込み　↑ ↓ で選択　Enter で変数一覧へ",
+                    "Type to filter   ↑ ↓ to select   Enter to see variables",
+                );
+                if self.info.fields.is_empty() {
+                    page.required()
+                } else {
+                    page
+                }
+            }
             Menu::Views => self.views_menu(),
             Menu::NameView => form(
                 s("図の設定を保存", "Save view"),
@@ -614,7 +628,7 @@ impl Control {
             | Menu::Conflict => self.save_menu(id),
             Menu::Readout => form(
                 s("値を調べる", "Inspect values"),
-                if !v.series && m.nt() > 1 {
+                if !v.series && self.m().nt() > 1 {
                     s(
                         "照会後、矢印で移動　Enter で時系列",
                         "After inspection, move with arrows · Enter for time series",
@@ -914,7 +928,7 @@ impl Control {
                     add(&calc, "勾配", "Gradient", Open(Menu::Gradient));
                 }
                 add(&calc, "収束", "Convergence", Open(Menu::Convergence));
-                add(&calc, "移流", "Advection", Open(Menu::Advection));
+                add(&calc, "移流", "Advection", Open(Menu::Advection(None)));
                 add(&calc, "回転", "Curl", Open(Menu::Curl));
                 if v.analysis != crate::analysis::Analysis::None {
                     add(

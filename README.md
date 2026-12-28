@@ -12,16 +12,16 @@
 
 **No local files?** [Try public ERA5 data directly from Google Cloud](#try-a-public-era5-example).
 
-The demo shows an **example session** with daily ERA5 files on an SSH server. Loading and calculation times have been shortened.
+In this **example session**, Viloka reads daily ERA5 fields over SSH. The demo shows each calculation, with the waiting time shortened.
 
-![Open daily ERA5 files over SSH, overlay wind on specific humidity, plot a vertical integral and anomalies, then switch from the map to a Hovmöller diagram, filter it, save it and inspect a time series.](assets/demo/en.gif)
+![Select ERA5 over SSH, map humidity and wind, and integrate zonal moisture advection over pressure. Keep the result as advx_int, then filter 850 hPa zonal wind, save a Hovmöller diagram and inspect a time series.](assets/demo/en.gif)
 
 ## Features
 
 - **Choose any two available axes.** Combine longitude, latitude, time and vertical level to draw a map, a vertical cross section or a Hovmöller diagram. Drag to zoom, or Shift-click a point on the map for its time series.
 - **Calculate a field in one step.** For example, select specific humidity and enter `integral lev 1000..500` to see the water vapor mass per unit area in the 1000–500 hPa layer (kg m⁻²). With matching winds, `advection horizontal u v` shows how the wind transports moisture. The variables can come from separate files.
 - **Switch between the GUI and commands.** For example, to plot an anomaly, choose **Analysis → Anomaly**, press **Ctrl+A** or type `anomaly`. Enter commands in the plot window or at the terminal's `vl>` prompt.
-- **Let Viloka choose the colors or set them yourself.** Viloka picks a colormap for the variable and sets the range and interval from the data. Anomalies use a diverging scale centered on zero. You can change the palette, limits and interval, or let the scale follow the region as you zoom.
+- **Let Viloka choose the colors or set them yourself.** Viloka picks a colormap for the variable and sets the range and interval from the data. Anomalies use a diverging scale centered on zero. For example, specific humidity anomalies use `BrBG` by default, with brown for drier conditions, blue-green for moister conditions and white around zero. You can change the palette, limits and interval, or let the scale follow the region as you zoom.
 
 ### Viloka, GrADS, Panoply or Ncview?
 
@@ -85,6 +85,8 @@ The examples below use ERA5 files. Replace `lab` with your SSH host or alias and
 
 Start Viloka on your laptop to open server files without running `vl setup` or starting a display service. A single file needs just one remote path, for example `vl lab:/data/era5/q.nc`.
 
+You can browse the server's [registered datasets](#register-files-and-set-the-starting-period) without knowing their names or paths. For example, `vl lab: -d` lists only the datasets registered on `lab`. If you're already logged in to the server, run `vl -d` there.
+
 For the wind overlay example, open the three files together from your laptop.
 
 ```sh
@@ -139,7 +141,9 @@ Press **q** on an empty input line to return to the shell.
 
 Viloka reads NetCDF, GRIB1, GRIB2 and GrADS binary grids. For GrADS, open the `.ctl` file that describes the binary data. Longitude and latitude must each be one-dimensional. GRIB input supports regular latitude–longitude and regular Gaussian grids. Viloka cannot open projected or curvilinear input grids.
 
-In these shell examples, `-d` opens a dataset registered in your configuration and `-g` selects the built-in Google Cloud source.
+Run `vl -d` to browse registered datasets. Type part of a name to filter the list. To see the variables, click a dataset or select it with **↑** or **↓** and press **Enter**. Press **Esc** to go back. If a filter is active, the first press clears it.
+
+In the examples below, `-d` uses a registered name and `-g` selects the built-in Google Cloud source.
 
 | Source | Example shell commands |
 |---|---|
@@ -228,25 +232,27 @@ For an area mean, type `ts area` and drag a rectangle. For example, `ts 120E..15
 
 ### Plot a Hovmöller diagram from a map (example)
 
-This example shows how to isolate variations with periods of 20–100 days in daily mean specific humidity. The Hovmöller diagram covers January and February 2018 at 850 hPa. At each longitude from 30°E to 210°E, Viloka averages the field over 5°S–5°N.
+This example shows the 20–100 day component of the zonal wind (`u`) at 850 hPa. The Hovmöller diagram spans 70°E–180°E in January and February 2018. Each column shows how the wind averaged over 5°S–5°N changes with time.
 
-For this example, the input files must cover that region and level from 7 March 2017 through 25 December 2018. That gives the Lanczos bandpass filter 300 days of data on either side of the two months shown.
-
-Start with a map of daily mean specific humidity on pressure levels. In the demo, **Ctrl+A** switches from anomalies back to specific humidity. If wind vectors are still visible, enter `wind off`.
-
-In the plot window, set the input period and longitude range, then switch to a longitude–time section. You can paste each block below as a single line and press **Enter**.
+Start with a map of daily mean zonal wind. If you're following the demo from the humidity map, use `vars u` to switch fields. Include 300 days on either side of the two months shown so the Lanczos filter has a full window at both ends.
 
 ```text
-period 2017-03-07 2018-12-25; lon 30 210; axes lon time 5S..5N 850
+period 2017-03-07 2018-12-25; lev 850; lon 70 180
 ```
 
-Now that time is a plot axis, `time` changes only the display. The filter still uses the full interval selected with `period`.
+Switch from the map to a longitude–time section. Once time is a plot axis, `time` changes only the visible dates.
 
 ```text
-time 2018-01 2018-02; filter time lanczos bandpass 20d 100d
+axes lon time 5S..5N 850; time 2018-01 2018-02
 ```
 
-When the filtered section appears, save it as `hov.png`.
+Apply the bandpass filter. Viloka filters the full input period at each grid point before taking the latitude average.
+
+```text
+filter time lanczos bandpass 20d 100d
+```
+
+Save the filtered diagram as `hov.png`.
 
 ```text
 save hov.png
@@ -262,7 +268,7 @@ To calculate a field, choose **Analysis** from the menu or enter a command at `v
 | Means and integrals | `mean lat 5S..5N` averages over latitude. `mean time #1..#8` averages eight time steps. Pressure-level means use pressure thickness as weights. For specific humidity, `integral lev 1000..500` integrates over pressure in Pa and divides by gravity to give water vapor mass per unit area in kg m⁻². `unit mm` gives the equivalent depth of liquid water. |
 | Gradients | `gradient lon` and `gradient lat` give eastward and northward derivatives per meter. `gradient mag` gives the horizontal gradient magnitude. `gradient lev` differentiates per Pa or per meter of height. `gradient time` differentiates per second. |
 | Wind diagnostics | `convergence u v` and `divergence u v` give horizontal convergence and divergence. `curl u v` gives the vertical component of relative vorticity. |
-| Advection | Choose **Analysis → Advection** or type `advection`. For a scalar field, use `advection horizontal u v`, `advection vertical w` or `advection 3d u v w`. Viloka suggests matching winds from the dataset or nearby files. You can also add files manually. |
+| Advection | Choose **Analysis → Advection** or type `advection`. For a single component, use `advection zonal u`, `advection meridional v` or `advection vertical w`. For the combined tendency, use `advection horizontal u v` or `advection 3d u v w`. Viloka suggests matching winds from the dataset or nearby files. You can also add files manually. |
 | Resampling | `resample 1d mean` calculates daily means. `resample 1mo sum` adds the sample values in each month. `resample mean` and `resample sum` prompt for the interval. Reset with `resample off`. |
 | Accumulation over time | To accumulate a rate, integrate over the actual time interval. For example, `integral time 2022-12-31T00:00Z..2023-01-01T00:00Z` spans 24 hours. With hourly instantaneous values, `integral time #1..#24` spans 23 hours. |
 | Filtering | `filter time lanczos bandpass 20d 100d` isolates periods of 20–100 days. `filter space lon butterworth lowpass 1000km` applies a zonal low-pass filter. Choose `lowpass`, `highpass` or `bandpass` for `time`, `space`, `space lon` or `space lat`. Use `filter off time` to clear the time filter or `filter off` to clear all filters. |
@@ -315,6 +321,12 @@ In another example, `calc qu = q*u` and `calc qv = q*v` define the two horizonta
 ### Keep and combine analysis results
 
 To keep a result for later calculations, choose **Analysis → Name the last result…** or type `name` followed by a variable name. Naming a result leaves the plot unchanged. You can still use that name when the next calculation updates `ans`.
+
+The map example in the demo uses daily mean specific humidity (`q`) and zonal wind (`u`). With the humidity map open and the wind arrows turned off, choose **Analysis → Advection → Zonal advection** to calculate `-u * dx(q)` at each pressure level. Integrate it from 1000 to 100 hPa with weights `dp/g` and keep the resulting tendency (kg m⁻² s⁻¹) as `advx_int`. The equivalent commands are shown below.
+
+```text
+advection zonal u; integral lev 1000..100; name advx_int
+```
 
 For example, to compare horizontal and vertical moisture advection, start with pressure-level specific humidity `q`, horizontal wind `u` and `v`, and pressure velocity `w`. First calculate the horizontal component and use `name hadv` to keep it.
 
@@ -428,7 +440,7 @@ The examples in this reference are independent. Substitute your own variable nam
 | Vectors | Set spacing, length and color. On a vertical section, pair the horizontal component along the section with vertical velocity (`w`). | `vector 25 1.5 blue`. Use `wind u w` on longitude–level sections or `wind v w` on latitude–level sections. `vector vertical 2` doubles the vertical scale. |
 | Map and land mask | Choose among nine projections with `proj`. `center` sets projection parameters. Use `land on` or `land off` for the land mask. | `proj robinson` selects the Robinson projection. `land #333333` sets the mask color. |
 | Grid lines and tick labels | Grid lines and tick labels can be toggled independently on any plot. Click the line or label switch to toggle it. `grid default` edits defaults and `grid save` saves the current settings. | `grid on 1 blue off` draws blue grid lines one pixel wide and hides the tick labels. |
-| Colormap | Hover or press **↑ ↓** to preview. Use **Space** or the reverse button to flip the colors, then click or press **Enter** to apply. `palette` saves the choice for this variable and quantity. | `cmap viridis` selects Viridis. `cmap reverse` reverses the palette. `cmap auto` restores automatic selection. |
+| Colormap | Hover or press **↑ ↓** to preview. Use **Space** or the reverse button to flip the colors, then click or press **Enter** to apply. `palette` saves the choice for this variable and quantity. | Try `cmap viridis`, `cmap BrBG`, `cmap tarn` or `cmap PiYG`. Use `cmap reverse` to reverse the colors and `cmap auto` to restore automatic selection. |
 | Color scale | `scale` opens the manual form. `range auto` restores automatic levels. `range region` uses the current region, `range exact` scans all times and `range levels` toggles a common scale across levels. `autorange on` and `autorange off` control rescaling on zoom. | `range -3.5 3.5 0.5` sets the limits and interval. When zero is an interior boundary, the two adjacent intervals form one white band. |
 | Units and scaling | Use `unit interval` for the time span of an energy–flux conversion. Arithmetic scaling applies after unit conversion. `math reset` clears it. | `unit C`, `unit native` or `unit auto` select Celsius, input units or automatic conversion. `math 2 -1` displays 2x − 1. |
 

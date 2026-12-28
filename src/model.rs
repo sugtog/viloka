@@ -14,9 +14,15 @@ pub struct Meta {
     pub long_name: String,
     pub standard_name: String,
     pub units: String,
+    /// 合成した表示名のうち変数記号の範囲だけを保持する（UTF-8 バイト位置）。
+    #[serde(skip)]
+    pub(crate) title_italic: Vec<Range<usize>>,
     /// 計算した温度が差分かどうか。入力変数では名前と属性から判定する。
     #[serde(skip)]
     pub(crate) temperature_difference: Option<bool>,
+    /// 配色用。水蒸気量に由来する計算結果だけ、量そのもの(false)と差・変化率(true)を区別する。
+    #[serde(skip)]
+    pub(crate) moisture_difference: Option<bool>,
     /// 水平集約後は同じ格子に値を展開するが、失われた軸で再度微分・積分しない。
     #[serde(skip)]
     pub(crate) reduced_xy: [bool; 2],

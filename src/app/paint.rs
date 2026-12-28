@@ -246,10 +246,7 @@ impl Screen {
                     | Menu::InitialLayers
                     | Menu::Details
             ) {
-                let vars = match &c.original.inventory {
-                    crate::catalog::Inventory::Dataset { vars, .. } => vars.as_slice(),
-                    crate::catalog::Inventory::Files => &[],
-                };
+                let vars = c.inventory();
                 p.symbols = crate::render::names::name_symbols(
                     c.info.fields.iter().map(|m| m.name.as_str()).chain(
                         vars.iter()

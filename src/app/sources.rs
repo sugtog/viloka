@@ -58,7 +58,7 @@ impl Want {
 impl Control {
     pub(super) fn inventory(&self) -> &[(String, String)] {
         match &self.original.inventory {
-            Inventory::Files => &[],
+            Inventory::Files | Inventory::Registry => &[],
             Inventory::Dataset { vars, .. } => vars,
         }
     }
@@ -611,9 +611,9 @@ impl Control {
                     self.panels.push(next);
                     return Ok(Effect::Idle);
                 }
-                Some(Menu::Advection) => {
+                Some(Menu::Advection(target)) => {
                     self.panels.pop();
-                    return self.open_advection();
+                    return self.open_advection(target);
                 }
                 _ => {}
             }

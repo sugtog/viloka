@@ -513,6 +513,8 @@ fn reversed_colormaps_have_one_row_and_round_trip_through_settings() -> anyhow::
     for (normal, flipped) in [
         ("gray", "gray_r"),
         ("RdBu_r", "RdBu"),
+        ("BrBG", "BrBG_r"),
+        ("PiYG", "PiYG_r"),
         ("viridis", "viridis_r"),
         ("jet", "jet_r"),
         ("turbo", "turbo_r"),
@@ -521,7 +523,7 @@ fn reversed_colormaps_have_one_row_and_round_trip_through_settings() -> anyhow::
         assert!(args.contains(&canonical) && args.contains(&flipped.to_string()));
         c.submit_line(&format!("cmap {flipped}"))?;
         let p = c.menu(Menu::Colors).prompt();
-        assert_eq!(p.menu.len(), 27);
+        assert_eq!(p.menu.len(), crate::color::palettes().len() + 1);
         assert_eq!(p.menu[p.selected], canonical);
         assert!(!p.menu.contains(&format!("mpl.{normal}")));
         let mut menu = c.menu(Menu::Colors);

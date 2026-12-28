@@ -3,6 +3,58 @@ use crate::app::sources::{Role, Want};
 use crate::catalog::Inventory;
 
 #[test]
+fn dataset_picker_keeps_the_filter_and_opens_the_initial_variable_menu() -> Result<()> {
+    let mut s = Session::before_window("tests/data/temp_6h.nc")?;
+    let mut info = fields(&[], &[])?;
+    info.remote = true;
+    info.host = "lab".into();
+    info.inventory = Inventory::Registry;
+    info.registered = ["era5", "era5-monthly", "oisst"].map(String::from).into();
+    s.app.c = Control::new(Arc::new(info.clone()), japanese(), History::default());
+    s.event(Event::Resize {
+        width: 1100,
+        height: 700,
+        fixed: 0,
+        gained: 0,
+        scale: 1.,
+    })?;
+    let p = s.app.c.prompt(0);
+    assert!(p.status.contains("lab") && p.status.contains("(3)"));
+    assert_eq!(p.menu, info.registered);
+    assert!(s.server.rx.is_empty());
+    s.snapshot("datasets")?;
+
+    s.terminal([Paste("ERA".into()), Down])?;
+    let filtered = s.app.c.prompt(0);
+    assert_eq!(filtered.menu, ["era5", "era5-monthly"]);
+    assert_eq!(filtered.selected, 1);
+    s.click_row(1)?;
+    let Request::Open(id, args) = s.server.rx.try_recv()? else {
+        panic!("expected to open the selected dataset")
+    };
+    assert_eq!(args, ["-d", "era5-monthly"]);
+    s.terminal([Char('q')])?;
+    assert!(!s.app.closed);
+    info.inventory = Inventory::Dataset {
+        name: "era5-monthly".into(),
+        vars: vec![("q".into(), "specific_humidity".into())],
+    };
+    s.server.tx.send(Reply::Opened(id, Arc::new(info)))?;
+    s.event(Event::Tick)?;
+    let vars = s.app.c.prompt(0);
+    assert_eq!(vars.line, "q");
+    assert_eq!(vars.menu, ["specific_humidity  (q)"]);
+    s.keys([Esc])?;
+    assert_eq!(s.app.c.prompt(1).rows.last().unwrap().key, "calc");
+    s.snapshot("dataset-variables")?;
+    s.keys([Esc])?;
+    assert_eq!(s.app.c.prompt(1), filtered);
+    s.keys([Esc, Enter])?;
+    assert!(matches!(s.server.rx.try_recv()?, Request::Open(_, a) if a == ["-d", "era5"]));
+    Ok(())
+}
+
+#[test]
 fn cloud_opens_the_inventory_and_defers_the_first_plane() -> Result<()> {
     let args = ["-g", "era5", "all"].map(String::from);
     let info = Arc::new(Engine::open(&args, true, None)?.info);

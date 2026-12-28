@@ -31,11 +31,11 @@ fn launch(args: Vec<String>, code: &mut u8) -> Result<()> {
         let base = cfg.index_base;
         let end = base + 7;
         println!(
-            "vl PATH...\nvl -d [VAR,...] DATASET\nvl -g era5 [VAR,...] [all|final|TIME|START..END]\n\n  vl t.nc\n  vl 'era5_{{u,v,t}}_*.nc'\n  vl -d era5\n  vl -d t era5\n  vl -g era5\n  vl -g era5 q,u,v all\n  vl -g era5 q,u,v 2022-12-31T00:00Z..2023-01-01T00:00Z\n  vl host:/data/t.nc\n  vl host: -d era5\n  vl update [--dry-run]\n  vl uninstall [--dry-run] [--keep-data]\n  vl setup HOST [--remove] [--dry-run]\n  vl attach HOST\n"
+            "vl PATH...\nvl -d\nvl -d [VAR,...] DATASET\nvl -g era5 [VAR,...] [all|final|TIME|START..END]\n\n  vl t.nc\n  vl 'era5_{{u,v,t}}_*.nc'\n  vl -d era5\n  vl -d t era5\n  vl -g era5\n  vl -g era5 q,u,v all\n  vl -g era5 q,u,v 2022-12-31T00:00Z..2023-01-01T00:00Z\n  vl host:/data/t.nc\n  vl host: -d\n  vl host: -d era5\n  vl update [--dry-run]\n  vl uninstall [--dry-run] [--keep-data]\n  vl setup HOST [--remove] [--dry-run]\n  vl attach HOST\n"
         );
         if cfg.english() {
             println!(
-                "In the figure or at vl>, type a command and press Enter.
+                "Use vl -d to choose a registered dataset, or vl host: -d to browse the server’s datasets.\n\nIn the figure or at vl>, type a command and press Enter.
   Enter  actions    help  usage     Tab  complete     Ctrl+P / Ctrl+N  history
   ← →  time     ↑ ↓  level      Ctrl+B / Ctrl+F  back / forward      Space  play / pause
   Ctrl+E  level       Ctrl+Q  colormap      +  layers
@@ -56,7 +56,9 @@ fn launch(args: Vec<String>, code: &mut u8) -> Result<()> {
   math 2 -1            Display 2x − 1 after unit conversion
   calc                 Build a formula or enter LaTeX
   calc sqrt(u^2+v^2)   Calculate wind speed
-  advection            Select winds for horizontal, vertical or 3D advection
+  advection            Choose horizontal, zonal, meridional, vertical or 3D advection
+  advection zonal u    East–west component only
+  advection meridional v   North–south component only
   analysis off         Clear the calculation
   period all           Restore the full record after a data.toml period selection
   filter               Filter time or space by period or wavelength
@@ -67,7 +69,7 @@ fn launch(args: Vec<String>, code: &mut u8) -> Result<()> {
             )
         } else {
             println!(
-                "図または端末の vl> で入力し、Enter で確定します。
+                "vl -d で登録データセットを選べます。vl host: -d では接続先の一覧が開きます。\n\n図または端末の vl> で入力し、Enter で確定します。
   Enter  操作一覧    help  使い方    Tab  補完    Ctrl+P / Ctrl+N  履歴
   ← →  時刻    ↑ ↓  高度    Ctrl+B / Ctrl+F  戻る・進む    Space  再生・停止
   Ctrl+E  高度        Ctrl+Q  配色        +  重ね描き
@@ -88,7 +90,9 @@ fn launch(args: Vec<String>, code: &mut u8) -> Result<()> {
   math 2 -1              単位換算後の値を2倍して1を引く
   calc                   数式の入力・LaTeX の貼り付け
   calc sqrt(u^2+v^2)     風速を計算
-  advection              水平・鉛直・3次元移流に使う風を選択
+  advection              水平・東西・南北・鉛直・3次元移流を選択
+  advection zonal u      東西移流のみ
+  advection meridional v 南北移流のみ
   analysis off           計算を解除
   period all             data.toml で指定した期間を全収録期間に戻す
   filter                 時間・空間フィルターの一覧

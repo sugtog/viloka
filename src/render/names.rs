@@ -80,17 +80,23 @@ impl Label {
         }
     }
 
-    pub(super) fn projected(&mut self, m: &Meta) {
-        // 数式中の / はファイルのグループ区切りではない。
+    pub(crate) fn marked(&mut self, text: &str, italic: &[Range<usize>]) {
+        let offset = self.text.len();
+        self.italic
+            .extend(italic.iter().map(|r| offset + r.start..offset + r.end));
+        self.text.push_str(text);
+    }
+
+    pub(crate) fn projected(&mut self, m: &Meta) {
         let name = if m.long_name.is_empty() {
             &m.name
         } else {
             &m.long_name
         };
-        if !name.contains(' ') && variable_symbol(name).is_some() {
+        if m.title_italic.is_empty() && !name.contains(' ') {
             self.variable(name);
         } else {
-            self.text.push_str(name);
+            self.marked(name, &m.title_italic);
         }
     }
 
@@ -118,16 +124,7 @@ impl Label {
         use Analysis::*;
         let m = &fields[v.var];
         let operation = match v.analysis {
-            Computed(_) => return self.projected(m),
-            Formula(ref f) => {
-                if let Some(prefix) = m.name.strip_suffix(&f.title) {
-                    self.text.push_str(prefix);
-                    self.variable(&f.title);
-                } else {
-                    self.text.push_str(&m.name);
-                }
-                return;
-            }
+            Computed(_) | Formula(_) => return self.projected(m),
             Convergence(i) => return self.pair("Horizontal convergence", m, &fields[i]),
             Divergence(i) => return self.pair("Horizontal divergence", m, &fields[i]),
             Curl(i) => return self.pair("Vertical vorticity", m, &fields[i]),

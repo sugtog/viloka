@@ -10,7 +10,9 @@ When sharing data or figures, credit ECMWF and C3S, identify Google Cloud ARCO-E
 
 ## ERA5 demonstration
 
-The recordings use daily means of [ERA5 pressure-level data](https://cds.climate.copernicus.eu/datasets/reanalysis-era5-pressure-levels?tab=overview) on a 0.5° grid. They show specific humidity and wind in January and February 2018, with humidity anomalies relative to 1991–2020. The 850 hPa specific humidity Hovmöller diagram spans 30°E–210°E and uses a 5°S–5°N average. The 20–100 day Lanczos filter uses daily data from 7 March 2017 through 25 December 2018.
+The recordings use daily means of [ERA5 pressure-level data](https://cds.climate.copernicus.eu/datasets/reanalysis-era5-pressure-levels?tab=overview) on a 0.5° grid. The maps show specific humidity, wind and humidity anomalies relative to 1991–2020. Viloka calculates zonal moisture advection (−u ∂q/∂x) from daily mean specific humidity and zonal wind, then integrates it over 1000–100 hPa with pressure weights (dp/g).
+
+The Hovmöller diagram shows the 20–100 day component of 850 hPa zonal wind. Viloka applies a Lanczos bandpass filter to daily winds from 7 March 2017 through 25 December 2018, then averages over 5°S–5°N. The diagram covers 70°E–180°E in January and February 2018. The time series is taken at 160°E.
 
 Contains modified Copernicus Climate Change Service information 1991–2020. Neither the European Commission nor ECMWF is responsible for any use that may be made of the Copernicus information or data it contains.
 
@@ -33,7 +35,7 @@ Viloka sampled each continuous colormap at 256 equally spaced positions, discard
 - kochi 0.1.0 (`b20460d`) — `cmthermal`, `vapor`, `diversus_v3`, `diversus_v4`, and `jma_precip`.
 - [cmocean 4.0.3](https://matplotlib.org/cmocean/) — Copyright (c) 2015 Kristen M. Thyng. See `LICENSE-cmocean` and [Thyng et al. (2016)](https://doi.org/10.5670/oceanog.2016.66).
 - [Matplotlib 3.11.2](https://matplotlib.org/stable/users/explain/colors/colormaps.html) — Copyright (c) 2012- Matplotlib Development Team; All Rights Reserved. See `LICENSE-matplotlib`.
-- [ColorBrewer](https://colorbrewer2.org/) — Copyright (c) 2002 Cynthia Brewer, Mark Harrower, and The Pennsylvania State University. Viloka uses the Matplotlib versions of `YlGnBu`, `RdBu` (reversed), and `Blues`. See `LICENSE-ColorBrewer` and `LICENSE-Apache-2.0`.
+- [ColorBrewer](https://colorbrewer2.org/) — Copyright (c) 2002 Cynthia Brewer, Mark Harrower, and The Pennsylvania State University. Viloka uses the Matplotlib versions of `YlGnBu`, `RdBu` (reversed), `BrBG`, `PiYG`, and `Blues`. See `LICENSE-ColorBrewer` and `LICENSE-Apache-2.0`.
 
 ## Coastlines
 

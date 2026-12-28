@@ -40,7 +40,7 @@ pub(super) enum Menu {
     Gradient,
     Formula,
     NameResult,
-    Advection,
+    Advection(Option<advection::Direction>),
     Convergence,
     Divergence,
     Curl,
@@ -272,6 +272,10 @@ impl Control {
             chosen: false,
             first: true,
         };
+        if c.info.inventory == catalog::Inventory::Registry {
+            c.open(Menu::Datasets);
+            return c;
+        }
         if c.info.fields.is_empty() {
             c.panels.push(c.initial_variables());
             return c;
@@ -811,7 +815,7 @@ impl Control {
         if p.id == Menu::Formula {
             self.formula_prompt(p, &mut prompt);
         }
-        if p.id == Menu::Advection
+        if matches!(p.id, Menu::Advection(_))
             && !prompt.error
             && let Some(Operation::Advect(choice)) = p.selected()
             && let Some(note) = choice.height_note(self.m(), self.english())
@@ -1149,7 +1153,7 @@ impl Control {
                 return Ok(Effect::Idle);
             }
             ResultField(name, overlay) => return self.use_result(&name, overlay),
-            Open(Menu::Advection) => return self.open_advection(),
+            Open(Menu::Advection(target)) => return self.open_advection(target),
             Open(id) => {
                 self.open(id);
                 return Ok(if matches!(id, Menu::Cache | Menu::Settings) {
@@ -1176,7 +1180,9 @@ impl Control {
                 {
                     self.draft_formula = None;
                 }
-                if self.panels.last().is_some_and(|p| p.required) {
+                if self.panels.last().is_some_and(|p| p.required)
+                    && !matches!(self.panels.as_slice(), [parent, _] if parent.id == Menu::Datasets)
+                {
                     return Ok(Effect::Quit);
                 }
                 self.panels.pop();
@@ -1395,6 +1401,10 @@ impl Control {
                     self.switch_quantity(&mut v, Op::Climate);
                     v.smooth = true
                 }
+            }
+            // 起動時は -d NAME と同じ手順で数式や重ね描きも選べるようにする。
+            ListVars(name) if self.info.fields.is_empty() => {
+                return Ok(Effect::Switch(vec!["-d".into(), name]));
             }
             ListVars(name) => return Ok(Effect::Lookup(name)),
             Dataset(name, var) => return Ok(Effect::Switch(vec!["-d".into(), var, name])),

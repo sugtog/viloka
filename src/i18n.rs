@@ -313,8 +313,8 @@ const MESSAGES: &[(&str, &str)] = &[
     ("対称な色範囲を設定できません", "Cannot set a symmetric color range"),
 
     // ファイルおよび登録データの読み込み
-    ("vl PATH...、vl -d [VAR,...] DATASET または vl -g era5 [VAR,...] [PERIOD]", "vl PATH..., vl -d [VAR,...] DATASET or vl -g era5 [VAR,...] [PERIOD]"),
-    ("不明なオプション {}。パスの先頭が - のときは -- を付けてください。vl PATH...、vl -d [VAR,...] DATASET または vl -g era5 [VAR,...] [PERIOD]", "Unknown option {}. Use -- before paths starting with a hyphen. Try vl PATH..., vl -d [VAR,...] DATASET or vl -g era5 [VAR,...] [PERIOD]"),
+    ("vl PATH...、vl -d [[VAR,...] DATASET] または vl -g era5 [VAR,...] [PERIOD]", "vl PATH..., vl -d [[VAR,...] DATASET] or vl -g era5 [VAR,...] [PERIOD]"),
+    ("不明なオプション {}。パスの先頭が - のときは -- を付けてください。vl PATH...、vl -d [[VAR,...] DATASET] または vl -g era5 [VAR,...] [PERIOD]", "Unknown option {}. Use -- before paths starting with a hyphen. Try vl PATH..., vl -d [[VAR,...] DATASET] or vl -g era5 [VAR,...] [PERIOD]"),
     ("変数指定を確認してください。{}", "Check the variable selection {}"),
     ("閉じていない波括弧です。{}", "Unclosed brace in {}"),
     ("波括弧の入れ子は指定できません。{}", "Nested braces are unsupported in {}"),
@@ -335,6 +335,8 @@ const MESSAGES: &[(&str, &str)] = &[
     ("ホスト名を取得できません。{}", "Cannot determine the host name. {}"),
     ("ホスト名が長すぎます。", "Host name too long"),
     ("{} の datasets.{}", "{} [datasets.{}]"),
+    ("データセットが未登録です。{} に登録してください。", "No datasets registered. Add a dataset to {}."),
+    ("データセットを選択してください", "Select a dataset"),
     ("未登録のデータセットです。{}", "Unknown dataset {}"),
     ("{} の [{}] に {} がありません。", "{} is missing an entry in [{}] for {}"),
     ("[hosts.{}] に {} がありません。", "[hosts.{}] has no entry for {}"),

@@ -1,7 +1,7 @@
 //! 移流は風とスカラー勾配の積。候補の提示だけでは格子値を開かない。
 use super::{Control, Effect, Menu, Operation, formula::Calculation, panel::Panel, tr};
 use crate::{
-    calc::{Formula, Names, Symbol},
+    calc::{Formula, HorizontalWind, Names, Symbol},
     catalog::{self, Inventory, VerticalComponent},
     channel::WindFile,
     color::{Kind, classify},
@@ -12,16 +12,21 @@ use anyhow::{Context, Result, bail, ensure};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Direction {
+pub(super) enum Direction {
     Horizontal,
+    Zonal,
+    Meridional,
     Vertical,
     Three,
 }
 use Direction::*;
+const USAGE: &str = "advection horizontal u v / advection zonal u / advection meridional v / advection vertical w / advection 3d u v w";
 impl Direction {
     fn key(self) -> &'static str {
         match self {
             Horizontal => "horizontal",
+            Zonal => "zonal",
+            Meridional => "meridional",
             Vertical => "vertical",
             Three => "3d",
         }
@@ -29,6 +34,8 @@ impl Direction {
     fn title(self, en: bool) -> String {
         match self {
             Horizontal => tr(en, "水平移流", "Horizontal advection"),
+            Zonal => tr(en, "東西移流", "Zonal advection"),
+            Meridional => tr(en, "南北移流", "Meridional advection"),
             Vertical => tr(en, "鉛直移流", "Vertical advection"),
             Three => tr(en, "3次元移流", "3D advection"),
         }
@@ -36,6 +43,8 @@ impl Direction {
     fn kinds(self) -> &'static [Kind] {
         match self {
             Horizontal => &[Kind::U, Kind::V],
+            Zonal => &[Kind::U],
+            Meridional => &[Kind::V],
             Vertical => &[Kind::Vertical],
             Three => &[Kind::U, Kind::V, Kind::Vertical],
         }
@@ -120,8 +129,8 @@ fn validate(m: &Meta, wind: &Meta, kind: Kind) -> Result<()> {
 }
 
 impl Control {
-    pub(super) fn open_advection(&mut self) -> Result<Effect> {
-        self.open(Menu::Advection);
+    pub(super) fn open_advection(&mut self, target: Option<Direction>) -> Result<Effect> {
+        self.open(Menu::Advection(target));
         let files = matches!(self.original.inventory, Inventory::Files);
         let have = |kind| {
             self.original
@@ -129,25 +138,22 @@ impl Control {
                 .iter()
                 .any(|m| validate(self.m(), m, kind).is_ok())
         };
-        Ok(
-            if files
-                && (!have(Kind::U)
-                    || !have(Kind::V)
-                    || vertical(self.m()).is_some() && !have(Kind::Vertical))
-            {
-                Effect::FindWind
-            } else {
-                Effect::Idle
-            },
-        )
+        let required = target.unwrap_or(Three).kinds();
+        let missing =
+            |&kind: &Kind| (kind != Kind::Vertical || vertical(self.m()).is_some()) && !have(kind);
+        Ok(if files && required.iter().any(missing) {
+            Effect::FindWind
+        } else {
+            Effect::Idle
+        })
     }
 
     pub(super) fn present_wind_sources(&mut self, result: Result<Vec<WindFile>, String>) {
-        if self.panels.last().is_some_and(|p| p.id == Menu::Advection) {
+        if let Some(Menu::Advection(target)) = self.panels.last().map(|p| p.id) {
             let page = match result {
-                Ok(files) => self.wind_page(files),
+                Ok(files) => self.wind_page(files, target),
                 Err(e) => {
-                    let mut p = self.advection_menu();
+                    let mut p = self.advection_menu(target);
                     p.fail(e);
                     p
                 }
@@ -156,8 +162,8 @@ impl Control {
         }
     }
 
-    pub(super) fn advection_menu(&self) -> Panel {
-        self.wind_page(vec![])
+    pub(super) fn advection_menu(&self, target: Option<Direction>) -> Panel {
+        self.wind_page(vec![], target)
     }
 
     fn winds(&self, files: Vec<WindFile>) -> Vec<Candidate> {
@@ -255,7 +261,11 @@ impl Control {
             .iter()
             .filter(|w| w.kind == Kind::Vertical && vertical(self.m()).is_some())
             .collect();
+        for v in winds.iter().filter(|w| w.kind == Kind::V) {
+            add(Meridional, &[v]);
+        }
         for u in winds.iter().filter(|w| w.kind == Kind::U) {
+            add(Zonal, &[u]);
             for v in winds
                 .iter()
                 .filter(|w| w.kind == Kind::V && u.height == w.height)
@@ -273,7 +283,7 @@ impl Control {
         choices
     }
 
-    fn wind_page(&self, files: Vec<WindFile>) -> Panel {
+    fn wind_page(&self, files: Vec<WindFile>, target: Option<Direction>) -> Panel {
         let en = self.english();
         let scalar = self.m();
         let dataset = match &self.original.inventory {
@@ -281,7 +291,7 @@ impl Control {
             _ => String::new(),
         };
         let mut p = Panel::list(
-            Menu::Advection,
+            Menu::Advection(target),
             &format!(
                 "{}  ·  {dataset}{}",
                 tr(en, "移流", "Advection"),
@@ -289,10 +299,15 @@ impl Control {
             ),
             vec![],
         );
-        let choices = self.choices(files);
+        let mut choices = self.choices(files);
+        // 方向のみ指定したときは、風の追加読み込み後も同じ対象の成分を選ぶ。
+        if let Some(direction) = target {
+            choices.retain(|(c, _)| c.direction == direction);
+        }
         let missing = choices.is_empty();
         let need = choices.iter().any(|(_, pending)| *pending);
-        for (choice, pending) in choices {
+        for (mut choice, pending) in choices {
+            choice.change_direction = target.is_some();
             let group = if pending {
                 tr(en, "風を読み込んで計算", "Load winds and calculate")
             } else {
@@ -353,12 +368,14 @@ impl Control {
             .collect::<Vec<_>>();
         let (direction, names) = match parts.as_slice() {
             ["horizontal", list @ ..] => (Horizontal, list),
+            ["zonal", list @ ..] => (Zonal, list),
+            ["meridional", list @ ..] => (Meridional, list),
             ["vertical", list @ ..] => (Vertical, list),
             ["3d", list @ ..] => (Three, list),
             [_, _, _] => (Three, &parts[..]),
             [_, _] => (Horizontal, &parts[..]),
             [_] => (Vertical, &parts[..]),
-            _ => bail!("advection horizontal u v / advection vertical w / advection 3d u v w"),
+            _ => bail!(USAGE),
         };
         if names.is_empty() {
             let mut choices = self
@@ -371,12 +388,9 @@ impl Control {
                 choice.change_direction = true;
                 return self.apply_advection(choice, true);
             }
-            return self.open_advection();
+            return self.open_advection(Some(direction));
         }
-        ensure!(
-            names.len() == direction.kinds().len(),
-            "advection horizontal u v / advection vertical w / advection 3d u v w"
-        );
+        ensure!(names.len() == direction.kinds().len(), USAGE);
         self.apply_advection(
             Choice {
                 direction,
@@ -415,7 +429,7 @@ impl Control {
                     }
                     None if !additions.is_empty() => {}
                     None if allow_open && matches!(self.original.inventory, Inventory::Files) => {
-                        return self.open_advection();
+                        return self.open_advection(None);
                     }
                     None => bail!("変数 {name} が見つかりません。"),
                 }
@@ -437,18 +451,21 @@ impl Control {
         for (&i, &kind) in ids.iter().zip(direction.kinds()) {
             validate(m, &self.original.fields[i], kind)?;
         }
-        let horizontal = if direction != Vertical {
-            let u = &self.original.fields[ids[0]];
-            let v = &self.original.fields[ids[1]];
-            ensure!(
-                catalog::surface_height(u) == catalog::surface_height(v),
-                "東西風と南北風の高度が一致しません"
-            );
-            Some([ids[0], ids[1]])
-        } else {
-            None
+        let horizontal = match direction {
+            Zonal => Some(HorizontalWind::Zonal(ids[0])),
+            Meridional => Some(HorizontalWind::Meridional(ids[0])),
+            Vertical => None,
+            Horizontal | Three => {
+                let u = &self.original.fields[ids[0]];
+                let v = &self.original.fields[ids[1]];
+                ensure!(
+                    catalog::surface_height(u) == catalog::surface_height(v),
+                    "東西風と南北風の高度が一致しません"
+                );
+                Some(HorizontalWind::Both([ids[0], ids[1]]))
+            }
         };
-        let w = (direction != Horizontal).then(|| *ids.last().unwrap());
+        let w = matches!(direction, Vertical | Three).then(|| *ids.last().unwrap());
         // 風を指定したら現在の場に適用する。直前の移流で方向だけを
         // 指定し直したときは、同じスカラー量の移流成分を切り替える。
         if self.has_result()

@@ -260,6 +260,11 @@ fn humidity_integral_keeps_water_depth_when_adding_contours() -> Result<()> {
     c.submit_line("calc pw = integral(q,lev,1000,850)")?;
     c.submit_line("unit mm")?;
     assert_eq!(crate::units::unit(c.m(), &c.view, c.view.var), "mm");
+    c.submit_line("anomaly")?;
+    assert_eq!(
+        crate::color::default_palette(c.m(), &c.view, None),
+        "mpl.BrBG"
+    );
     Ok(())
 }
 #[test]
@@ -382,6 +387,21 @@ fn pressure_weighted_advection_matches_an_explicit_tendency_expression() -> Resu
     };
     let direct = calculate(&["advection horizontal u v", "integral lev 1000..850"])?;
     assert!(direct.iter().any(|x| x.is_finite() && *x != 0.));
+    let zonal = calculate(&["advection zonal u", "integral lev 1000..850"])?;
+    let north = calculate(&["advection meridional v", "integral lev 1000..850"])?;
+    for (part, expr) in [(&zonal, "calc -(u*dx(q))"), (&north, "calc -(v*dy(q))")] {
+        let expected = calculate(&[expr, "integral lev 1000..850"])?;
+        for (&a, &b) in part.iter().zip(expected.iter()) {
+            assert!(a == b || a.is_nan() && b.is_nan());
+        }
+    }
+    for ((&x, &y), &h) in zonal.iter().zip(north.iter()).zip(direct.iter()) {
+        if h.is_finite() {
+            assert!((x + y - h).abs() <= 2e-6 * (x.abs() + y.abs()).max(1e-10));
+        } else {
+            assert!(x.is_nan() || y.is_nan());
+        }
+    }
     let as_formula = calculate(&[
         "advection horizontal u v",
         "calc integral(ans,lev,1000,850)",
@@ -581,18 +601,33 @@ endvars
     c.submit_line("overlay off")?;
     c.submit_line("calc total = hadv + vadv")?;
     assert_eq!(c.m().units, "kg kg⁻¹ s⁻¹");
-    assert_eq!(
-        crate::color::default_palette(c.m(), &c.view),
-        "cmocean.balance"
-    );
     let sum = e.frame(&c.view, &mut |_, _| Ok(()))?;
+    assert_eq!(
+        crate::render::scale(&sum, &c.info.fields, c.view.var)?.palette,
+        "mpl.BrBG"
+    );
     c.submit_line("vars q")?;
     c.submit_line("advection 3d u v w")?;
     let direct = e.frame(&c.view, &mut |_, _| Ok(()))?;
+    assert_eq!(
+        crate::render::scale(&direct, &c.info.fields, c.view.var)?.palette,
+        "mpl.BrBG"
+    );
     for (i, &x) in sum.layer(sum.view.var).values.iter().enumerate() {
         assert_eq!(x, h[i] + v[i]);
         assert!((x - direct.layer(c.view.var).values[i]).abs() < 1e-14);
     }
+    c.submit_line("vars q")?;
+    c.submit_line("advection horizontal u v")?;
+    c.submit_line("integral lev 1000..500")?;
+    let mut label = crate::render::names::Label::default();
+    label.result(&c.view, &c.info.fields, c.view.var);
+    assert_eq!(
+        label.text,
+        "Vertical integral of Horizontal advection of q (1000–500 hPa)"
+    );
+    assert_eq!(label.italic.len(), 1);
+    assert_eq!(&label.text[label.italic[0].clone()], "q");
     Ok(())
 }
 

@@ -6,6 +6,54 @@ use viloka::{
 };
 
 #[test]
+fn dataset_list_uses_the_data_hosts_registry_without_reading_files() -> Result<()> {
+    use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_vl"))
+            .env_clear()
+            .env("HOME", root)
+            .env("PATH", root)
+            .env("VILOKA_HEADLESS", "1")
+            .env("VILOKA_DATA_CONFIG", root.join("local.toml"))
+            .env("WORKER", env!("CARGO_BIN_EXE_vl"))
+            .args(args)
+            .output()
+    };
+    let empty = run(&["-d"])?;
+    assert!(!empty.status.success());
+    assert!(String::from_utf8(empty.stderr)?.contains("No datasets registered"));
+    fs::write(
+        root.join("local.toml"),
+        "[datasets.local]\nroot='~/missing'\npattern='*.nc'\n",
+    )?;
+    let local = run(&["-d"])?;
+    assert!(local.status.success());
+    assert_eq!(local.stdout, b"local\n");
+
+    // 実際のワーカーを別の設定で起動し、名前だけを標準入出力の通信路で受け取る。
+    let ssh = root.join("ssh");
+    fs::write(
+        &ssh,
+        "#!/bin/sh\nexport VILOKA_DATA_CONFIG=$HOME/server.toml\nprintf vl1W\nexec \"$WORKER\" __worker\n",
+    )?;
+    fs::set_permissions(&ssh, fs::Permissions::from_mode(0o700))?;
+    fs::write(
+        root.join("server.toml"),
+        "[datasets.ocean]\nroot='~/unmounted'\npattern='*.nc'\n[datasets.'air temperature']\nroot='~/offline'\npattern='*.nc'\n",
+    )?;
+    let remote = run(&["lab:", "-d"])?;
+    assert!(
+        remote.status.success(),
+        "{}",
+        String::from_utf8_lossy(&remote.stderr)
+    );
+    assert_eq!(remote.stdout, b"air temperature\nocean\n");
+    Ok(())
+}
+
+#[test]
 fn first_frame_step_and_revisit() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let open = || {

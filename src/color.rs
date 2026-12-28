@@ -1,7 +1,11 @@
 //! 表示中の1枚でなく、対象範囲の全コマの極値から色と階級を決める。
 pub mod bar;
 
-use crate::{analysis::Analysis, model::Meta, view::View};
+use crate::{
+    analysis::Analysis,
+    model::Meta,
+    view::{Layer, View},
+};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
@@ -9,6 +13,7 @@ const NAMES: &[&str] = include!("../assets/colors/names.rs");
 // 連続色表は各256色。末尾の kochi.jma_precip だけは元の9色。
 const RGB: &[u8; ((NAMES.len() - 1) * 256 + 9) * 3] = include_bytes!("../assets/colors/lut.rgb");
 const RAIN: [f64; 9] = [0., 0.2, 1., 5., 10., 20., 30., 50., 80.];
+const DRY_WET: &str = "mpl.BrBG";
 pub const MISSING: [u8; 3] = [0xCC; 3];
 
 // 一覧の1行は1種類。RdBu_r は同梱した青→赤が既定なので、逆向きの名前が RdBu。
@@ -131,8 +136,40 @@ pub(crate) fn anomaly(meta: &Meta) -> bool {
     })
 }
 
+/// 短い変数名が同じでも標準名を優先。水蒸気に関係する表示の判定だけに使う。
+pub(crate) fn moisture_difference(m: &Meta) -> Option<bool> {
+    if let Some(difference) = m.moisture_difference {
+        return Some(difference);
+    }
+    let names = labels(m);
+    let original = names.each_ref().map(|label| {
+        let base = match (label.rsplit_once('_'), label.split_once('_')) {
+            (Some((base, "anomaly" | "anom" | "difference" | "diff")), _)
+            | (_, Some(("anomaly" | "anom" | "difference" | "diff", base))) => base,
+            _ => label.as_str(),
+        };
+        match base {
+            "q2m" | "huss" => "specific_humidity",
+            "r2m" | "rh2m" => "relative_humidity",
+            "total_column_water_vapor" | "atmosphere_mass_content_of_water_vapour" => "tcwv",
+            "water_vapor_mixing_ratio" | "water_vapour_mixing_ratio" => "humidity_mixing_ratio",
+            _ => base,
+        }
+    });
+    let water = m.water_column
+        || matches!(
+            classify_labels(m, original),
+            Kind::Moisture | Kind::Humidity
+        );
+    water.then(|| anomaly(m))
+}
+
 /// 単位だけから積算降水量を降水強度とみなしたり、値の符号から気温を偏差とみなしたりしない。
 pub fn classify(meta: &Meta) -> Kind {
+    classify_labels(meta, labels(meta).each_ref().map(String::as_str))
+}
+
+fn classify_labels(meta: &Meta, [standard, long, name]: [&str; 3]) -> Kind {
     use Kind::*;
     let units = meta
         .units
@@ -144,9 +181,8 @@ pub fn classify(meta: &Meta) -> Kind {
         units.as_str(),
         "mm/h" | "mm/hr" | "mm/hour" | "mmh-1" | "mmhr-1" | "mmhour-1"
     );
-    let [standard, long, name] = labels(meta);
-    for label in [&standard, &long, &name] {
-        let kind = match label.as_str() {
+    for label in [standard, long, name] {
+        let kind = match label {
             "air_temperature" | "sea_surface_temperature" | "surface_temperature" => Temperature,
             "temperature" | "2_metre_temperature" | "dew_point_temperature" => Temperature,
             "t" | "ta" | "temp" | "tmp" | "sst" | "t2m" | "2t" | "tas" | "skt" => Temperature,
@@ -180,8 +216,8 @@ pub fn classify(meta: &Meta) -> Kind {
         };
         // たとえば海流の東向き成分が u という名前でも水平風とは組まない。
         if matches!(kind, U | V)
-            && label != &standard
-            && !matches!(standard.as_str(), "" | "unknown" | "undefined")
+            && label != standard
+            && !matches!(standard, "" | "unknown" | "undefined")
         {
             return Other;
         }
@@ -423,11 +459,36 @@ struct PaletteDefaults {
     name: &'static str,
 }
 
+impl PaletteDefaults {
+    /// 保存したフィルター出力が元と同じ変数名（q など）だけを持つ場合もある。
+    fn for_range(mut self, meta: &Meta, [min, max]: [f64; 2]) -> Self {
+        if !self.signed && min < 0. && max.is_finite() && moisture_difference(meta).is_some() {
+            self.signed = true;
+            self.name = DRY_WET;
+        }
+        self
+    }
+}
+
+fn difference_defaults(meta: &Meta) -> PaletteDefaults {
+    PaletteDefaults {
+        rain: false,
+        cyclic: false,
+        signed: true,
+        name: if moisture_difference(meta).is_some() {
+            DRY_WET
+        } else {
+            "cmocean.balance"
+        },
+    }
+}
+
 fn palette_defaults(meta: &Meta, anomaly_mode: bool, custom: bool) -> PaletteDefaults {
+    if anomaly_mode || anomaly(meta) || meta.moisture_difference == Some(true) {
+        return difference_defaults(meta);
+    }
     let kind = classify(meta);
-    let anomaly = anomaly_mode || anomaly(meta);
-    let signed = anomaly
-        || matches!(kind, Kind::U | Kind::V | Kind::Vertical)
+    let signed = matches!(kind, Kind::U | Kind::V | Kind::Vertical)
         || kind == Kind::Other
             && labels(meta).iter().any(|s| {
                 matches!(
@@ -443,9 +504,7 @@ fn palette_defaults(meta: &Meta, anomaly_mode: bool, custom: bool) -> PaletteDef
                         | "div"
                 )
             });
-    let name = if anomaly {
-        "cmocean.balance"
-    } else if signed {
+    let name = if signed {
         "kochi.diversus_v3"
     } else if custom && kind == Kind::Rain {
         "cmocean.rain"
@@ -455,8 +514,8 @@ fn palette_defaults(meta: &Meta, anomaly_mode: bool, custom: bool) -> PaletteDef
         kind.palette()
     };
     PaletteDefaults {
-        rain: kind == Kind::Rain && !anomaly && !custom,
-        cyclic: kind == Kind::Direction && !anomaly && !custom,
+        rain: kind == Kind::Rain && !custom,
+        cyclic: kind == Kind::Direction && !custom,
         signed,
         name,
     }
@@ -467,23 +526,13 @@ fn plot_defaults(meta: &Meta, view: &View, id: usize) -> PaletteDefaults {
     let primary = id == view.var;
     if let Some(plan) = view.analysis.plan() {
         if plan.signed(id) {
-            return PaletteDefaults {
-                rain: false,
-                cyclic: false,
-                signed: true,
-                name: "cmocean.balance",
-            };
+            return difference_defaults(meta);
         }
         let custom = primary && (view.transform.factor != 1. || view.transform.offset != 0.);
         return palette_defaults(meta, view.difference(), custom);
     }
     if primary && view.analysis.formula().is_some_and(|f| f.signed()) {
-        return PaletteDefaults {
-            rain: false,
-            cyclic: false,
-            signed: true,
-            name: "cmocean.balance",
-        };
+        return difference_defaults(meta);
     }
     if primary
         && matches!(
@@ -495,16 +544,14 @@ fn plot_defaults(meta: &Meta, view: &View, id: usize) -> PaletteDefaults {
                 | Analysis::Curl(_)
         )
     {
-        let signed = view.analysis != Analysis::GradMag;
+        if view.analysis != Analysis::GradMag {
+            return difference_defaults(meta);
+        }
         return PaletteDefaults {
             rain: false,
             cyclic: false,
-            signed,
-            name: if signed {
-                "cmocean.balance"
-            } else {
-                "mpl.viridis"
-            },
+            signed: false,
+            name: "mpl.viridis",
         };
     }
     let custom = primary
@@ -512,32 +559,39 @@ fn plot_defaults(meta: &Meta, view: &View, id: usize) -> PaletteDefaults {
     palette_defaults(meta, view.difference(), custom)
 }
 
-pub(crate) fn default_palette(meta: &Meta, view: &View) -> &'static str {
-    plot_defaults(meta, view, view.var).name
+pub(crate) fn default_palette(meta: &Meta, view: &View, layer: Option<&Layer>) -> &'static str {
+    let defaults = plot_defaults(meta, view, view.var);
+    match layer {
+        Some(layer) => defaults.for_range(meta, [layer.min, layer.max]).name,
+        None => defaults.name,
+    }
 }
 
 pub(crate) fn diverging(meta: &Meta, view: &View, id: usize) -> bool {
     plot_defaults(meta, view, id).signed
 }
 
-pub(crate) fn plot_scale(
-    meta: &Meta,
-    view: &View,
-    id: usize,
-    range: [f64; 2],
-    auto: AutoScale,
-) -> Result<Scale> {
-    let primary = id == view.var;
+pub(crate) fn plot_scale(meta: &Meta, view: &View, layer: &Layer) -> Result<Scale> {
+    let primary = layer.var == view.var;
+    // 外れ値を除いた上下限で階級を決める。符号の有無は除外前の値で判断する。
+    let defaults = plot_defaults(meta, view, layer.var).for_range(meta, [layer.min, layer.max]);
     build_scale(
-        plot_defaults(meta, view, id),
-        range,
+        defaults,
+        [
+            layer.color_min.unwrap_or(layer.min),
+            layer.color_max.unwrap_or(layer.max),
+        ],
         if primary {
             view.palette.as_deref()
         } else {
             None
         },
         if primary { view.levels } else { None },
-        auto,
+        if layer.trimmed {
+            AutoScale::Trimmed
+        } else {
+            AutoScale::Standard
+        },
     )
 }
 
@@ -568,7 +622,7 @@ pub(crate) fn scale_transform(
     auto: AutoScale,
 ) -> Result<Scale> {
     build_scale(
-        palette_defaults(meta, anomaly_mode, custom),
+        palette_defaults(meta, anomaly_mode, custom).for_range(meta, range),
         range,
         palette,
         manual,
@@ -591,6 +645,8 @@ fn build_scale(
     let requested = palette.unwrap_or(name);
     let (table, reverse, name) = lookup(requested)
         .ok_or_else(|| anyhow::anyhow!("配色が見つかりません。指定名 {requested}"))?;
+    let centered = matches!(PALETTES[table], "cmocean.tarn" | "mpl.BrBG" | "mpl.PiYG")
+        && (signed || manual.is_some_and(|[lo, hi, _]| lo < 0. && hi > 0.));
     let sample = |fraction| sample(table, reverse, fraction);
     let mut s = Scale {
         palette: name.to_string(),
@@ -623,7 +679,11 @@ fn build_scale(
         };
         s.levels = vec![(v - pad).max(-f64::MAX), (v + pad).min(f64::MAX)];
         s.ticks = vec![v];
-        s.colors.push(sample(fraction));
+        s.colors.push(if centered && v == 0. {
+            [255; 3]
+        } else {
+            sample(fraction)
+        });
         return Ok(s);
     } else if rain {
         s.ticks = RAIN.to_vec();
@@ -648,7 +708,7 @@ fn build_scale(
             s.levels.retain(|&v| v != 0.);
         }
     }
-    let white_zero = manual.is_some() && s.merged_zero();
+    let white_zero = centered || manual.is_some() && s.merged_zero();
     let n = s.levels.len() - 1;
     let lo = s.levels[0];
     let width = s.levels[n] - lo;
@@ -662,6 +722,11 @@ fn build_scale(
             }
             let fraction = if s.rain_bins() {
                 (i as f64 + 0.5) / n as f64
+            } else if centered && manual.is_some() {
+                // 非対称な範囲でも、乾燥側と湿潤側の境目は常に 0 に置く。
+                let middle = pair[0] * 0.5 + pair[1] * 0.5;
+                let bound = if middle < 0. { -lo } else { s.levels[n] };
+                0.5 + 0.5 * (middle / bound)
             } else {
                 ((pair[0] - lo) * 0.5 + (pair[1] - lo) * 0.5) / width
             };
@@ -774,8 +839,14 @@ mod tests {
             ),
         ] {
             view.analysis = analysis;
-            let scale = plot_scale(&rain, &view, view.var, [1., 3.], AutoScale::Standard)?;
-            assert_eq!(scale.palette, default_palette(&rain, &view));
+            let layer = Layer {
+                var: view.var,
+                min: 1.,
+                max: 3.,
+                ..Default::default()
+            };
+            let scale = plot_scale(&rain, &view, &layer)?;
+            assert_eq!(scale.palette, default_palette(&rain, &view, None));
             assert!(!scale.rain_bins() && !scale.cyclic);
             assert_eq!(scale.merged_zero(), signed);
             assert_eq!(diverging(&rain, &view, view.var), signed);
@@ -797,6 +868,69 @@ mod tests {
         let alt = scale(&t, true, 2., 10., Some("mpl.RdBu_r"), None).unwrap();
         assert_eq!(alt.levels, s.levels);
         assert_ne!(alt.colors, s.colors);
+    }
+
+    #[test]
+    fn moisture_departures_use_brown_for_dry_and_blue_green_for_moist() -> Result<()> {
+        for (name, unit, anomaly) in [
+            ("q", "kg kg-1", true),
+            ("spfh", "g/kg", true),
+            ("q2m", "kg kg-1", true),
+            ("rh", "%", true),
+            ("tcwv", "kg m-2", true),
+            ("q_anom", "kg kg-1", false),
+            ("relative_humidity_anomaly", "%", false),
+            ("total_column_water_vapour_difference", "kg m-2", false),
+        ] {
+            let m = field(name, unit);
+            let s = scale(&m, anomaly, 1., 6., None, None)?;
+            assert_eq!(s.palette, "mpl.BrBG", "{name}");
+            assert_eq!(
+                s.levels,
+                [-6., -5., -4., -3., -2., -1., 1., 2., 3., 4., 5., 6.]
+            );
+            assert_eq!(s.color(0.), [255; 3]);
+            let [r, g, b] = s.color(-3.);
+            assert!(r > g && g > b);
+            let [r, g, b] = s.color(3.);
+            assert!(r < g && r < b);
+        }
+        let m = field("q", "kg/kg");
+        let filtered = scale(&m, false, -0.003, 0.002, None, None)?;
+        assert_eq!(filtered.palette, "mpl.BrBG");
+        assert_eq!(filtered.color(0.), [255; 3]);
+        let layer = Layer {
+            min: -4.,
+            max: 2.,
+            color_min: Some(0.1),
+            trimmed: true,
+            ..Default::default()
+        };
+        let view = View::default();
+        assert_eq!(plot_scale(&m, &view, &layer)?.palette, "mpl.BrBG");
+        assert_eq!(default_palette(&m, &view, Some(&layer)), "mpl.BrBG");
+        assert_eq!(
+            scale(&m, false, 0., 0.02, None, None)?.palette,
+            "kochi.vapor"
+        );
+        let asymmetric = scale(&m, true, -2., 8., None, Some([-2., 8., 1.]))?;
+        assert_eq!(asymmetric.color(0.), [255; 3]);
+        assert!(asymmetric.color(1.)[0] < asymmetric.color(1.)[1]);
+        let positive = scale(&m, false, 0., 2., Some("BrBG"), Some([-2., 8., 1.]))?;
+        assert_eq!(positive.colors, asymmetric.colors);
+        let mut rain = field("r", "mm/hr");
+        rain.standard_name = "rainfall_rate".into();
+        assert_eq!(
+            scale(&rain, true, -1., 1., None, None)?.palette,
+            "cmocean.balance"
+        );
+        let custom = scale(&m, true, -3., 3., Some("RdBu_r"), None)?;
+        assert_eq!(custom.palette, "mpl.RdBu_r");
+        let tarn = scale(&m, true, -3., 3., Some("tarn"), None)?;
+        assert_eq!(tarn.palette, "cmocean.tarn");
+        assert_eq!(tarn.color(0.), [255; 3]);
+        assert_eq!(custom.levels, tarn.levels);
+        Ok(())
     }
 
     #[test]
@@ -942,7 +1076,7 @@ mod tests {
 
     #[test]
     fn all_bundled_tables_are_reachable() {
-        assert_eq!(palettes().len(), 26);
+        assert_eq!(palettes().len(), 29);
         for name in palettes() {
             let s = scale(&field("t", "K"), false, 252.3, 298.6, Some(name), None).unwrap();
             assert_eq!(&s.palette, name);
@@ -951,8 +1085,11 @@ mod tests {
     }
 
     #[test]
-    fn jet_and_turbo_match_matplotlib() -> Result<()> {
+    fn bundled_maps_match_matplotlib() -> Result<()> {
         for (short, reference) in [
+            ("tarn", [[23, 35, 14], [252, 247, 246], [16, 30, 79]]),
+            ("BrBG", [[84, 48, 5], [244, 245, 245], [0, 60, 48]]),
+            ("PiYG", [[142, 1, 82], [247, 247, 246], [39, 100, 25]]),
             ("jet", [[0, 0, 128], [125, 255, 122], [128, 0, 0]]),
             ("turbo", [[48, 18, 59], [164, 252, 60], [122, 4, 3]]),
         ] {
@@ -964,7 +1101,8 @@ mod tests {
                 Some(short),
                 Some([0., 256., 1.]),
             )?;
-            assert_eq!(s.palette, format!("mpl.{short}"));
+            let family = if short == "tarn" { "cmocean" } else { "mpl" };
+            assert_eq!(s.palette, format!("{family}.{short}"));
             assert_eq!([s.colors[0], s.colors[128], s.colors[255]], reference);
         }
         Ok(())

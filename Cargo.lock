@@ -1416,7 +1416,7 @@ dependencies = [
 
 [[package]]
 name = "viloka"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "ab_glyph_rasterizer",
  "anyhow",

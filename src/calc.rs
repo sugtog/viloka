@@ -193,6 +193,43 @@ impl Coord {
 }
 
 impl Expr {
+    /// 式の名前に依存せず、比湿の移流やその和を識別する。
+    /// 水蒸気を一項に含むだけの量（湿潤静的エネルギーなど）には引き継がない。
+    fn moisture_difference(&self, fields: &[Meta]) -> Option<bool> {
+        use crate::color::{self, Kind};
+        match self {
+            Self::Field(i) => color::moisture_difference(&fields[*i]),
+            Self::Integral(_, _, _, x) | Self::Unary(Unary::Neg, x) => {
+                x.moisture_difference(fields)
+            }
+            Self::Diff(_, x) => x.moisture_difference(fields).map(|_| true),
+            Self::Binary(op, a, b) => match (op, &**a, &**b) {
+                (Binary::Mul | Binary::Div, x, Self::Number(_))
+                | (Binary::Mul, Self::Number(_), x) => x.moisture_difference(fields),
+                (Binary::Add | Binary::Sub, x, Self::Number(_))
+                | (Binary::Add | Binary::Sub, Self::Number(_), x) => x
+                    .moisture_difference(fields)
+                    .map(|difference| difference || *op == Binary::Sub),
+                (Binary::Add | Binary::Sub, x, y) => {
+                    let left = x.moisture_difference(fields)?;
+                    let right = y.moisture_difference(fields)?;
+                    Some(*op == Binary::Sub || left || right)
+                }
+                (Binary::Mul, Self::Diff(_, x), Self::Field(i))
+                | (Binary::Mul, Self::Field(i), Self::Diff(_, x))
+                    if matches!(
+                        color::classify(&fields[*i]),
+                        Kind::U | Kind::V | Kind::Vertical
+                    ) =>
+                {
+                    x.moisture_difference(fields).map(|_| true)
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     fn visit(&self, f: &mut impl FnMut(&Expr)) {
         f(self);
         match self {
@@ -342,6 +379,45 @@ impl Expr {
     }
 }
 
+/// 片方の風だけで求める移流では、もう一方の風を読み込まず微分もしない。
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "[usize; 2]", into = "[usize; 2]")]
+pub(crate) enum HorizontalWind {
+    Both([usize; 2]),
+    Zonal(usize),
+    Meridional(usize),
+}
+
+// 保存図と通信では東西・南北の2枠を使う。未使用の枠は変数番号と区別する。
+impl From<HorizontalWind> for [usize; 2] {
+    fn from(wind: HorizontalWind) -> Self {
+        match wind {
+            HorizontalWind::Both(pair) => pair,
+            HorizontalWind::Zonal(u) => [u, usize::MAX],
+            HorizontalWind::Meridional(v) => [usize::MAX, v],
+        }
+    }
+}
+impl TryFrom<[usize; 2]> for HorizontalWind {
+    type Error = &'static str;
+    fn try_from(pair: [usize; 2]) -> Result<Self, Self::Error> {
+        match pair {
+            [usize::MAX, usize::MAX] => Err("風の成分を確認してください"),
+            [u, usize::MAX] => Ok(Self::Zonal(u)),
+            [usize::MAX, v] => Ok(Self::Meridional(v)),
+            _ => Ok(Self::Both(pair)),
+        }
+    }
+}
+impl HorizontalWind {
+    fn ids(&self) -> &[usize] {
+        match self {
+            Self::Both(pair) => pair,
+            Self::Zonal(i) | Self::Meridional(i) => std::slice::from_ref(i),
+        }
+    }
+}
+
 /// テキストと参照した登録名・元の変数番号を保存する。新しい変数を追加しても
 /// 暗黙の積や同名の候補を再解釈しない。外部から再帰的な構文木は受け取らない。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -354,7 +430,7 @@ pub struct Formula {
     pub(crate) when: Option<Stamp>,
     pub(crate) level: Option<f64>,
     pub(crate) period: Option<[Stamp; 2]>,
-    horizontal: Option<[usize; 2]>,
+    horizontal: Option<HorizontalWind>,
     vertical: Option<usize>,
     signed: bool,
     pub(crate) input_planes: usize,
@@ -412,9 +488,9 @@ impl Formula {
     }
 
     pub(crate) fn surface_heights(&self, fields: &[Meta]) -> Option<[f64; 2]> {
-        let [u, _] = self.horizontal?;
+        let wind = self.horizontal?;
         let a = crate::catalog::surface_height(fields.get(*self.ids.first()?)?)?;
-        let b = crate::catalog::surface_height(fields.get(u)?)?;
+        let b = crate::catalog::surface_height(fields.get(wind.ids()[0])?)?;
         (a != b).then_some([a, b])
     }
 
@@ -426,7 +502,9 @@ impl Formula {
         let kind = match (self.horizontal, self.vertical) {
             (None, None) => return format!("calc {}", self.text),
             (Some(_), Some(_)) => "3d",
-            (Some(_), None) => "horizontal",
+            (Some(HorizontalWind::Both(_)), None) => "horizontal",
+            (Some(HorizontalWind::Zonal(_)), None) => "zonal",
+            (Some(HorizontalWind::Meridional(_)), None) => "meridional",
             (None, Some(_)) => "vertical",
         };
         let scalar = if self
@@ -440,8 +518,9 @@ impl Formula {
         };
         let names = self
             .horizontal
-            .into_iter()
-            .flatten()
+            .iter()
+            .flat_map(HorizontalWind::ids)
+            .copied()
             .chain(self.vertical)
             .map(|i| {
                 if i == slot {
@@ -457,7 +536,7 @@ impl Formula {
     pub(crate) fn advected(
         &self,
         fields: &[Meta],
-        horizontal: Option<[usize; 2]>,
+        horizontal: Option<HorizontalWind>,
         vertical: Option<usize>,
     ) -> Result<Arc<Self>> {
         let mut next = self.clone();
@@ -491,9 +570,11 @@ impl Formula {
             )
         };
         let add = |x, y| Expr::Binary(Binary::Add, Box::new(x), Box::new(y));
-        let mut flow = self
-            .horizontal
-            .map(|[u, v]| add(term(u, Coord::X), term(v, Coord::Y)));
+        let mut flow = self.horizontal.map(|wind| match wind {
+            HorizontalWind::Both([u, v]) => add(term(u, Coord::X), term(v, Coord::Y)),
+            HorizontalWind::Zonal(u) => term(u, Coord::X),
+            HorizontalWind::Meridional(v) => term(v, Coord::Y),
+        });
         if let Some(i) = self.vertical {
             let wind = fields.get(i).context("風の成分を確認してください")?;
             let vertical = match crate::catalog::vertical_component(wind)
@@ -534,17 +615,30 @@ impl Formula {
             .unwrap_or(0);
         let program = eval::Evaluator::new(&tree, fields, m, self.base, current)?;
         let mut result = m.clone();
-        result.name = match (self.horizontal, self.vertical) {
-            (Some(_), Some(_)) => format!("3D advection of {}", self.title),
-            (Some(_), None) => format!("Horizontal advection of {}", self.title),
-            (None, Some(_)) => format!("Vertical advection of {}", self.title),
-            _ => self.title.clone(),
-        };
+        use crate::render::names;
+        let mut label = names::Label::default();
+        label.text.push_str(match (self.horizontal, self.vertical) {
+            (Some(_), Some(_)) => "3D advection of ",
+            (Some(HorizontalWind::Both(_)), None) => "Horizontal advection of ",
+            (Some(HorizontalWind::Zonal(_)), None) => "Zonal advection of ",
+            (Some(HorizontalWind::Meridional(_)), None) => "Meridional advection of ",
+            (None, Some(_)) => "Vertical advection of ",
+            _ => "",
+        });
+        if names::variable_symbol(&self.title).is_none() {
+            let ids = names::symbols(self.ids.iter().map(|&id| &fields[id]));
+            label.marked(&self.title, &names::spans(&self.title, &ids));
+        } else {
+            label.variable(&self.title);
+        }
+        result.name = label.text;
+        result.title_italic = label.italic;
         if let Some([a, b]) = self.surface_heights(fields) {
             result.name.push_str(&format!(" ({a} m field, {b} m wind)"));
         }
         result.long_name.clear();
         result.standard_name.clear();
+        result.moisture_difference = tree.moisture_difference(fields);
         result.water_column = match &tree {
             Expr::Field(id) => fields[*id].water_column,
             Expr::Integral(Coord::Level, _, _, x)
@@ -635,6 +729,24 @@ mod tests {
             base: 1,
         };
         Formula::bind(text, &names.parse(text)?, &names, fields, None)
+    }
+
+    #[test]
+    fn humidity_offsets_keep_the_moisture_palette_but_energy_does_not() -> Result<()> {
+        let fields = [("q", "kg/kg"), ("t", "K"), ("z", "m**2 s**-2")].map(|(name, unit)| Meta {
+            name: name.into(),
+            units: unit.into(),
+            lon: vec![0., 1.],
+            lat: vec![0., 1.],
+            ..Default::default()
+        });
+        let palette = |text, anomaly| -> Result<String> {
+            let (_, _, m) = formula(text, &fields)?.plan(&fields)?;
+            Ok(crate::color::scale(&m, anomaly, 0.1, 1., None, None)?.palette)
+        };
+        assert_eq!(palette("delta = 1000 * (q - 0.01)", false)?, "mpl.BrBG");
+        assert_eq!(palette("MSE = L_v*q + c_p*t + z", true)?, "cmocean.balance");
+        Ok(())
     }
 
     #[test]

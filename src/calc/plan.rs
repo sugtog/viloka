@@ -1,6 +1,6 @@
 //! 元変数の番号は変えず、参照する計算結果だけを後ろに並べる。
 //! 式・解析ごとに入力軸を確定し、その出力に対して次の処理の共通座標を取る。
-use super::{Binary, Expr, Formula, Parsed, Unary};
+use super::{Binary, Expr, Formula, HorizontalWind, Parsed, Unary};
 use crate::{
     analysis::stage::Stage,
     engine::processed::Processing,
@@ -30,8 +30,10 @@ pub(super) enum Step {
 }
 
 pub(super) fn named_meta(mut m: Meta, name: &str) -> Meta {
+    m.moisture_difference = crate::color::moisture_difference(&m);
     m.name = name.to_owned();
     m.long_name.clear();
+    m.title_italic.clear();
     m
 }
 
@@ -104,11 +106,16 @@ impl Formula {
         self.signed |= signed(expr, plan);
     }
     fn move_ids(&mut self, map: impl Fn(usize) -> usize) {
+        if let Some(wind) = &mut self.horizontal {
+            match wind {
+                HorizontalWind::Both(pair) => *pair = pair.map(&map),
+                HorizontalWind::Zonal(i) | HorizontalWind::Meridional(i) => *i = map(*i),
+            }
+        }
         for id in self
             .ids
             .iter_mut()
             .chain(self.bindings.values_mut())
-            .chain(self.horizontal.iter_mut().flatten())
             .chain(self.vertical.iter_mut())
         {
             *id = map(*id);

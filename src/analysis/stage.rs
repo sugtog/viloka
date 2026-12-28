@@ -155,46 +155,9 @@ impl Stage {
             result.reduced_xy[a as usize] = true;
         }
         let view = self.view(0, 0);
-        let field = field_name(m);
-        result.name = match *self {
-            Self::Mean(a, p) => {
-                let first = coordinate(m, a, p.first());
-                let last = coordinate(m, a, p.last());
-                format!("Mean of {field} ({})", interval(m, a, first, last))
-            }
-            Self::Integral(a, [lo, hi]) => format!(
-                "{} of {field} ({})",
-                match a {
-                    Axis::Lon => "Zonal integral",
-                    Axis::Lat => "Meridional integral",
-                    Axis::Z => "Vertical integral",
-                    Axis::Time => "Time integral",
-                },
-                interval(m, a, bound(m, a, lo), bound(m, a, hi))
-            ),
-            Self::Gradient(a) => format!(
-                "{} of {field}",
-                match a {
-                    Axis::Lon => "Zonal gradient",
-                    Axis::Lat => "Meridional gradient",
-                    Axis::Time => "Time derivative",
-                    Axis::Z if matches!(units::canonical(&m.z_unit), Some("Pa" | "hPa")) =>
-                        "Pressure derivative",
-                    Axis::Z => "Vertical gradient",
-                }
-            ),
-            Self::GradMag => format!("Horizontal gradient magnitude of {field}"),
-            Self::Convergence | Self::Divergence | Self::Curl => format!(
-                "{} ({}, {})",
-                match self {
-                    Self::Convergence => "Horizontal convergence",
-                    Self::Divergence => "Horizontal divergence",
-                    _ => "Vertical vorticity",
-                },
-                field_name(m),
-                field_name(&inputs[1])
-            ),
-        };
+        let title = self.title(inputs);
+        result.name = title.text;
+        result.title_italic = title.italic;
         result.long_name = result.name.clone();
         if matches!(self, Self::Mean(..)) {
             // 平均後も比湿の気圧積分や風向の循環平均に元の識別が必要。
@@ -234,6 +197,11 @@ impl Stage {
                 result.units = unit;
             }
         }
+        result.moisture_difference = match self {
+            Self::Mean(..) | Self::Integral(..) => color::moisture_difference(m),
+            Self::Gradient(_) => color::moisture_difference(m).map(|_| true),
+            _ => None,
+        };
         result.water_column = match *self {
             Self::Mean(..) => m.water_column,
             Self::Integral(Axis::Z, _) => {
@@ -261,6 +229,56 @@ impl Stage {
             result.provisional_after = None;
         }
         Ok((result, planes))
+    }
+
+    /// 入力の記号の位置を引き継ぎ、演算名・範囲・単位は立体のまま加える。
+    fn title(&self, inputs: &[Meta]) -> render::names::Label {
+        let m = &inputs[0];
+        let mut label = render::names::Label::default();
+        let prefix = match *self {
+            Self::Mean(..) => "Mean of ",
+            Self::Integral(a, _) => match a {
+                Axis::Lon => "Zonal integral of ",
+                Axis::Lat => "Meridional integral of ",
+                Axis::Z => "Vertical integral of ",
+                Axis::Time => "Time integral of ",
+            },
+            Self::Gradient(a) => match a {
+                Axis::Lon => "Zonal gradient of ",
+                Axis::Lat => "Meridional gradient of ",
+                Axis::Time => "Time derivative of ",
+                Axis::Z if matches!(units::canonical(&m.z_unit), Some("Pa" | "hPa")) => {
+                    "Pressure derivative of "
+                }
+                Axis::Z => "Vertical gradient of ",
+            },
+            Self::GradMag => "Horizontal gradient magnitude of ",
+            Self::Convergence => "Horizontal convergence (",
+            Self::Divergence => "Horizontal divergence (",
+            Self::Curl => "Vertical vorticity (",
+        };
+        label.text.push_str(prefix);
+        append_field(&mut label, m);
+        let span = match *self {
+            Self::Mean(a, p) => Some(interval(
+                m,
+                a,
+                coordinate(m, a, p.first()),
+                coordinate(m, a, p.last()),
+            )),
+            Self::Integral(a, [lo, hi]) => Some(interval(m, a, bound(m, a, lo), bound(m, a, hi))),
+            Self::Convergence | Self::Divergence | Self::Curl => {
+                label.text.push_str(", ");
+                append_field(&mut label, &inputs[1]);
+                label.text.push(')');
+                None
+            }
+            _ => None,
+        };
+        if let Some(span) = span {
+            label.text.push_str(&format!(" ({span})"));
+        }
+        label
     }
 
     pub(crate) fn source(
@@ -312,11 +330,11 @@ fn validate_derivative(m: &Meta, axis: Axis) -> Result<()> {
     Ok(())
 }
 
-fn field_name(m: &Meta) -> String {
+fn append_field(label: &mut render::names::Label, m: &Meta) {
     if m.name == m.long_name || (m.standard_name.is_empty() && m.long_name.is_empty()) {
-        m.name.clone()
+        label.projected(m);
     } else {
-        render::names::name(m)
+        label.field(m, render::names::name);
     }
 }
 
@@ -538,6 +556,26 @@ mod tests {
                 generation: None,
             }),
         }
+    }
+
+    #[test]
+    fn nested_titles_distinguish_a_variable_from_its_unit() -> Result<()> {
+        let mut field = meta();
+        field.name = "m".into();
+        field.z_unit = "m".into();
+        let (column, _) = Stage::Integral(Axis::Z, [1000., 600.]).project(&[field])?;
+        let (slope, _) = Stage::Gradient(Axis::Lon).project(&[column])?;
+        assert_eq!(
+            slope.name,
+            "Zonal gradient of Vertical integral of m (1000–600 m)"
+        );
+        let mut label = render::names::Label::default();
+        label.text.push_str("ω  ·  ");
+        label.projected(&slope);
+        let i = label.text.find("m (").unwrap();
+        assert_eq!(label.italic.len(), 1);
+        assert_eq!(label.italic[0], i..i + 1);
+        Ok(())
     }
 
     #[test]

@@ -12,7 +12,7 @@ pub mod wind;
 
 use crate::{
     coast,
-    color::{self, AutoScale, Scale},
+    color::{self, Scale},
     model::Meta,
     text::{Fonts, Output},
     theme::{Color, Theme, theme},
@@ -243,19 +243,7 @@ pub(crate) fn outside_counts(frame: &Frame, scale: &Scale, id: usize) -> [usize;
 pub fn scale(frame: &Frame, fields: &[Meta], id: usize) -> Result<Scale> {
     let view = &frame.view;
     let layer = frame.layer(id);
-    let color_min = layer.color_min.unwrap_or(layer.min);
-    let color_max = layer.color_max.unwrap_or(layer.max);
-    let mut scale = color::plot_scale(
-        &fields[id],
-        view,
-        id,
-        [color_min, color_max],
-        if layer.trimmed {
-            AutoScale::Trimmed
-        } else {
-            AutoScale::Standard
-        },
-    )?;
+    let mut scale = color::plot_scale(&fields[id], view, layer)?;
     if (layer.sampled || layer.color_min.is_some()) && !scale.cyclic && !scale.levels.is_empty() {
         let counts = if layer.sampled {
             outside_counts(frame, &scale, id)

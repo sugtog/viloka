@@ -81,11 +81,13 @@ impl Opening {
             }
             timeout = Duration::ZERO;
         }
+        // 一覧の到着と同時に受け取った q は絞り込みの入力。
+        let choosing = matches!(&state, State::Ready(info, _) if info.fields.is_empty());
         if self.queued.iter().any(|(k, _)| *k == Key::Ctrl('c'))
             || self
                 .queued
                 .front()
-                .is_some_and(|(k, _)| matches!(k, Key::Char('q') | Key::Esc))
+                .is_some_and(|(k, _)| *k == Key::Esc || *k == Key::Char('q') && !choosing)
         {
             let _ = self.client.tx.send(Request::Exit);
             return Ok(State::Cancel);
@@ -119,6 +121,8 @@ impl Opening {
     fn finish(mut self, info: Arc<Description>, cache: crate::cloud::CachePolicy) -> Result<App> {
         ensure!(
             !info.fields.is_empty()
+                || matches!(info.inventory, crate::catalog::Inventory::Registry)
+                    && !info.registered.is_empty()
                 || matches!(&info.inventory, crate::catalog::Inventory::Dataset{vars,..} if !vars.is_empty()),
             "表示できる変数がありません"
         );
@@ -175,6 +179,16 @@ pub fn run(client: Client, login: bool) -> Result<()> {
     loop {
         match opening.poll(Duration::from_millis(25))? {
             State::Ready(info, cache) => {
+                // 画面も対話端末もないときに、選択できないまま待ち続けない。
+                if headless
+                    && !login
+                    && opening.terminal.is_none()
+                    && info.inventory == crate::catalog::Inventory::Registry
+                {
+                    println!("{}", info.registered.join("\n"));
+                    opening.client.tx.send(Request::Exit)?;
+                    return Ok(());
+                }
                 let mut app = opening.finish(info, cache)?;
                 return if headless {
                     app.headless()

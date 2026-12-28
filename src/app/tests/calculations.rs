@@ -112,7 +112,7 @@ fn formula_loading_and_wind_selection_share_registered_names() -> Result<()> {
         panic!("expected pending winds")
     };
     assert_eq!(names, ["u", "v"]);
-    let p = c.advection_menu().prompt();
+    let p = c.advection_menu(None).prompt();
     assert!(
         p.menu
             .iter()
@@ -339,8 +339,16 @@ fn advection_panel_offers_unloaded_components_and_only_opens_the_selection() -> 
     s.event(Event::Tick)?;
     let prompt = s.app.c.prompt(1);
     assert!(prompt.status.contains("ERA5"));
-    assert_eq!(prompt.menu.len(), 3);
+    assert_eq!(prompt.menu.len(), 5);
     assert!(prompt.menu.iter().any(|label| label.contains("ω (w)")));
+    for (direction, wind) in [("zonal", "u"), ("meridional", "v")] {
+        let cmd = format!("advection {direction} {wind}");
+        assert!(prompt.rows.iter().any(|r| r.key == cmd));
+        let Effect::Calculate(add, _) = s.app.c.submit_line(&cmd)? else {
+            panic!("expected to load the requested component")
+        };
+        assert_eq!(add, [wind]);
+    }
     s.snapshot("advection-load")?;
     let j = prompt
         .rows
@@ -356,6 +364,90 @@ fn advection_panel_offers_unloaded_components_and_only_opens_the_selection() -> 
         }
     });
     assert_eq!(requested.unwrap(), ["u", "v"]);
+    Ok(())
+}
+
+#[test]
+fn directional_advection_needs_only_its_own_wind_and_survives_a_saved_view() -> Result<()> {
+    let raw = Engine::open(&[".qa/fixtures/uvq.nc".into()], false, None)?.info;
+    let dir = tempfile::tempdir()?;
+    for (direction, wind, other, title) in [
+        ("zonal", "u", "v", "Zonal advection of q"),
+        ("meridional", "v", "u", "Meridional advection of q"),
+    ] {
+        let mut info = raw.clone();
+        info.fields.retain(|m| m.name != other);
+        let info = Arc::new(info);
+        let mut c = Control::new(info.clone(), japanese(), History::default());
+        c.submit_line("vars q")?;
+        let prompt = c.advection_menu(None).prompt();
+        let cmd = format!("advection {direction} {wind}");
+        assert!(prompt.rows.iter().any(|r| r.key == cmd));
+        assert!(
+            !prompt
+                .rows
+                .iter()
+                .any(|r| r.key.starts_with("advection horizontal"))
+        );
+        assert!(
+            c.submit_line(&format!("advection {direction} {wind} {wind}"))
+                .is_err()
+        );
+        c.submit_line(&cmd)?;
+        assert_eq!(c.m().name, title);
+        let f = c.view.analysis.formula().unwrap();
+        assert_eq!(f.ids.len(), 2);
+        assert_eq!(
+            f.export_operation(&info.fields, usize::MAX),
+            format!("{cmd} of q")
+        );
+        let frame = Frame {
+            view: c.view.clone(),
+            layers: vec![crate::view::Layer {
+                var: c.view.var,
+                min: -1.,
+                max: 1.,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        preset::save(dir.path(), direction, &info, &c.info, &frame)?;
+        let (restored, projected) = preset::load(dir.path(), direction, &info)?;
+        assert_eq!(restored.analysis, c.view.analysis);
+        assert_eq!(projected.fields[restored.var].name, title);
+    }
+    Ok(())
+}
+
+#[test]
+fn advection_direction_survives_a_pending_wind_selection() -> Result<()> {
+    let mut info = Engine::open(&[".qa/fixtures/uvq.nc".into()], false, None)?.info;
+    let i = info.fields.iter().position(|m| m.name == "v").unwrap();
+    let wind = info.fields.remove(i);
+    let source = info.sources.remove(i);
+    info.inventory = Inventory::Dataset {
+        name: "daily".into(),
+        vars: ["q", "u", "v"].map(|s| (s.into(), s.into())).into(),
+    };
+    let mut c = Control::new(Arc::new(info.clone()), japanese(), History::default());
+    c.submit_line("vars q")?;
+    assert!(c.submit_line("advection meridional u").is_err());
+    c.submit_line("advection zonal u")?;
+    assert_eq!(c.m().name, "Zonal advection of q");
+    c.submit_line("advection meridional")?;
+    let p = c.prompt(c.active);
+    assert_eq!(p.menu.len(), 1);
+    assert_eq!(p.rows[0].key, "advection meridional v");
+    let Effect::Calculate(names, after) = c.key(Enter, 1)? else {
+        panic!("expected pending meridional wind")
+    };
+    assert_eq!(names, ["v"]);
+    info.fields.push(wind);
+    info.sources.push(source);
+    c.original = Arc::new(info);
+    c.attach_available();
+    c.resume_calculation(*after)?;
+    assert_eq!(c.m().name, "Meridional advection of q");
     Ok(())
 }
 
@@ -376,7 +468,7 @@ fn surface_advection_annotates_the_two_heights_without_extra_confirmation() -> R
         Config::default(),
         History::default(),
     );
-    let pending = c.menu_prompt(&c.advection_menu());
+    let pending = c.menu_prompt(&c.advection_menu(None));
     assert!(
         pending
             .rows

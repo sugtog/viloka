@@ -284,6 +284,12 @@ impl Engine {
             .iter_mut()
             .map(|s| std::mem::take(&mut s.meta.area))
             .collect();
+        // パスを直接開くときは登録不要。-d の一覧では設定の読み取りエラーを伝える。
+        let registered = if inventory == catalog::Inventory::Registry {
+            catalog::required_datasets()?
+        } else {
+            catalog::registered().unwrap_or_default()
+        };
         let info = Description {
             inventory,
             initial_periods,
@@ -312,7 +318,7 @@ impl Engine {
                 .collect(),
             cwd: std::env::current_dir()?,
             host: if remote { hostname()? } else { String::new() },
-            registered: catalog::registered().unwrap_or_default(),
+            registered,
             warnings,
             remote,
         };

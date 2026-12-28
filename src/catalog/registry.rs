@@ -120,6 +120,16 @@ pub fn registered() -> Result<Vec<String>> {
     Ok(read::<Config>(&p)?.datasets.into_keys().collect())
 }
 
+pub(crate) fn required_datasets() -> Result<Vec<String>> {
+    let names = registered()?;
+    ensure!(
+        !names.is_empty(),
+        "データセットが未登録です。{} に登録してください。",
+        location()?.display()
+    );
+    Ok(names)
+}
+
 pub(super) fn selection(
     name: &str,
     keys: &[String],

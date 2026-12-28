@@ -49,7 +49,7 @@ const ROUTES: &[(&str, Operation)] = &[
     ("analysis", Open(Menu::Group(Group::Analysis))),
     ("calc", Open(Menu::Formula)),
     ("name", Open(Menu::NameResult)),
-    ("advection", Open(Menu::Advection)),
+    ("advection", Open(Menu::Advection(None))),
     ("sections", Open(Menu::Group(Group::Sections))),
     ("mean", Open(Menu::Mean)),
     ("integral", Open(Menu::Integral)),
@@ -213,7 +213,7 @@ pub(crate) fn menu_commands() -> Vec<String> {
 
 pub(crate) fn arguments(cmd: &str) -> Vec<String> {
     match cmd {
-        "advection" => ["horizontal", "vertical", "3d"]
+        "advection" => ["horizontal", "zonal", "meridional", "vertical", "3d"]
             .into_iter()
             .map(str::to_owned)
             .collect(),
@@ -384,10 +384,16 @@ impl Control {
                     None
                 } else {
                     Some(if arg.eq_ignore_ascii_case("reverse") {
-                        let name =
-                            self.view.palette.as_deref().unwrap_or_else(|| {
-                                crate::color::default_palette(self.m(), &self.view)
-                            });
+                        let name = self.view.palette.as_deref().unwrap_or_else(|| {
+                            let layer = self
+                                .shown
+                                .as_ref()
+                                .filter(|frame| frame.view == self.view)
+                                .and_then(|frame| {
+                                    frame.layers.iter().find(|l| l.var == self.view.var)
+                                });
+                            crate::color::default_palette(self.m(), &self.view, layer)
+                        });
                         crate::color::reverse_name(name)
                     } else {
                         crate::color::palette_name(arg)?.to_string()

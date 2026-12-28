@@ -1091,7 +1091,11 @@ impl App {
             }
             if self.writing.is_some() || self.task.is_some() || self.verify.is_some() {
                 // 受付を保留する入力を途中で分断し、引数中の q を終了キーと誤認しない。
-                if !matches!(k, Key::Esc | Key::Ctrl('c' | 'd') | Key::Char('q')) {
+                // -d の一覧から先行入力した q は比湿の検索に使う。
+                if !matches!(k, Key::Esc | Key::Ctrl('c' | 'd') | Key::Char('q'))
+                    || k == Key::Char('q')
+                        && self.c.panels.last().is_some_and(|p| p.id == Menu::Datasets)
+                {
                     self.queued.push_front((k, side));
                     break;
                 }

@@ -20,6 +20,7 @@ mod regrid;
 pub(crate) mod wind_files;
 pub use align::{align, align_catalog};
 pub(crate) use align::{align_results, display_fields, display_results, same_grid};
+pub(crate) use registry::required_datasets;
 pub use registry::{open_reference, registered, registered_vars};
 
 #[cfg(test)]
@@ -34,6 +35,8 @@ pub enum Inventory {
         name: String,
         vars: Vec<(String, String)>,
     },
+    /// -d 単独。データ側の登録名だけを Description.registered に載せる。
+    Registry,
 }
 
 #[derive(Default)]
@@ -55,7 +58,7 @@ impl Catalog {
 }
 
 pub fn validate(args: &[String]) -> Result<()> {
-    let usage = "vl PATH...、vl -d [VAR,...] DATASET または vl -g era5 [VAR,...] [PERIOD]";
+    let usage = "vl PATH...、vl -d [[VAR,...] DATASET] または vl -g era5 [VAR,...] [PERIOD]";
     ensure!(
         !args.is_empty() && !args.iter().any(String::is_empty),
         "{usage}"
@@ -63,8 +66,10 @@ pub fn validate(args: &[String]) -> Result<()> {
     if crate::cloud::requested(args) {
         return crate::cloud::validate(args);
     }
+    if args == ["-d"] {
+        return Ok(());
+    }
     if args[0] == "-d" {
-        ensure!(args.len() >= 2, "{usage}");
         variables(&args[1..args.len() - 1])?;
         ensure!(!args.last().unwrap().starts_with('-'), "{usage}");
     } else {
@@ -184,6 +189,9 @@ pub(crate) fn open_checked(
 ) -> Result<(Catalog, Inventory)> {
     validate(args)?;
     check()?;
+    if args == ["-d"] {
+        return Ok((Catalog::default(), Inventory::Registry));
+    }
     if crate::cloud::requested(args) {
         let (selected, available) = crate::cloud::selection(args)?;
         let inventory = Inventory::Dataset {
@@ -243,6 +251,7 @@ pub(crate) fn extend(args: &[String], additions: &[String]) -> Result<Vec<String
         return crate::cloud::extend(args, additions);
     }
     if args[0] == "-d" {
+        ensure!(args.len() > 1, "データセットを選択してください");
         let mut keys = variables(&args[1..args.len() - 1])?;
         let old = keys.len();
         for key in variables(additions)? {

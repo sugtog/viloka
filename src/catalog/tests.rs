@@ -326,7 +326,8 @@ fn usage_and_braces() {
     for args in [
         &[][..],
         &["--"],
-        &["-d"],
+        &["-d", ""],
+        &["-d", "--bad"],
         &["--bad", "f.nc"],
         &["-d", "u,", "era5"],
     ] {
@@ -336,6 +337,7 @@ fn usage_and_braces() {
         &["t.nc"][..],
         &["--", "-data.nc"],
         &["t.nc", "u*.nc"],
+        &["-d"],
         &["-d", "era5"],
         &["-d", "u", "v", "era5"],
     ] {
